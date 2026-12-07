@@ -10,7 +10,8 @@ from app.api.v1.chat import router as chat_router
 from app.api.v1.memory import router as memory_router
 from app.api.v1.tokens import router as tokens_router
 from app.core.config import settings
-from app.core.database import init_db
+from app.core.database import AsyncSessionLocal, init_db
+from app.services.embedding_service import embedding_service
 
 logger = logging.getLogger("vaultcity.main")
 
@@ -24,6 +25,14 @@ async def lifespan(app: FastAPI):
         logger.info("Database schema initialized successfully.")
     except Exception as e:
         logger.warning("Database schema init warning: %s", e)
+
+    try:
+        async with AsyncSessionLocal() as db:
+            upgraded = await embedding_service.reembed_outdated_chunks(db, batch_limit=250)
+            if upgraded:
+                logger.info("Re-embedded %d vault chunk(s) with local semantic model.", upgraded)
+    except Exception as e:
+        logger.warning("Startup chunk re-embedding skipped: %s", e)
     yield
 
 

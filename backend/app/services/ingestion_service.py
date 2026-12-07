@@ -343,27 +343,14 @@ def _chunk_text(pages: List[Dict[str, Any]], chunk_size: int = 1000, overlap: in
     return chunks
 
 
-def _embed_chunk_text(text: str, dim: int) -> List[float]:
+def _embed_chunk_text(text: str, dim: int, *, is_query: bool = False) -> List[float]:
     """
-    Generate normalized 384-dim feature vector via hashed token n-grams so pgvector cosine
-    similarity works deterministically even when SAM's FastEmbed container isn't running.
+    Generate normalized 384-dim semantic embedding via local FastEmbed (BAAI/bge-small-en-v1.5),
+    with deterministic hash fallback only if FastEmbed is unavailable.
     """
-    vec = [0.0] * dim
-    tokens = re.findall(r"[a-z0-9]{2,}", text.lower())
-    if not tokens:
-        digest = hashlib.sha256(text.encode("utf-8")).digest()
-        raw = [((digest[i % len(digest)] / 255.0) * 2.0 - 1.0) for i in range(dim)]
-        norm = sum(x * x for x in raw) ** 0.5 or 1.0
-        return [round(x / norm, 6) for x in raw]
+    from app.services.embedding_service import embedding_service
 
-    for tok in tokens:
-        h = hashlib.sha256(tok.encode("utf-8")).digest()
-        idx = int.from_bytes(h[:4], "big") % dim
-        sign = 1.0 if (h[4] % 2 == 0) else -1.0
-        vec[idx] += sign
-
-    norm = sum(x * x for x in vec) ** 0.5 or 1.0
-    return [round(x / norm, 6) for x in vec]
+    return embedding_service.embed_text(text, dim, is_query=is_query)
 
 
 def _detect_pii(text: str, category: str) -> bool:
@@ -1067,20 +1054,29 @@ async def process_uploaded_file(
                     }
                 ]
 
+            from app.services.embedding_service import build_chunk_embed_text, embedding_service
+
+            embed_inputs = [
+                build_chunk_embed_text(
+                    filename=fname,
+                    original_filename=file_record.original_filename,
+                    category=file_record.category,
+                    document_type=file_record.document_type,
+                    description=file_record.description,
+                    chunk_index=c["chunk_index"],
+                    content=(c["content"] or "").replace("\x00", ""),
+                )
+                for c in raw_chunks
+            ]
+            embed_vectors, _ = embedding_service.embed_passages(embed_inputs, settings.VECTOR_DIMENSION)
+            model_tag = embedding_service.active_model_tag
+
             chunk_payloads = [
                 {
                     "chunk_index": c["chunk_index"],
                     "page_number": c["page_number"],
                     "content": (c["content"] or "").replace("\x00", ""),
-                    "embedding": _embed_chunk_text(
-                        (
-                            f"{fname} {file_record.original_filename} {file_record.category} "
-                            f"{file_record.document_type or ''} {(c['content'] or '').replace(chr(0), '')}"
-                            if c["chunk_index"] == 0
-                            else (c["content"] or "").replace("\x00", "")
-                        ),
-                        settings.VECTOR_DIMENSION,
-                    ),
+                    "embedding": embed_vectors[idx],
                     "metadata_json": {
                         "filename": fname,
                         "category": file_record.category,
@@ -1089,9 +1085,10 @@ async def process_uploaded_file(
                         "av_engine": av_engine,
                         "vision_engine": vision_engine,
                         "scan_verified": True,
+                        "embed_model": model_tag,
                     },
                 }
-                for c in raw_chunks
+                for idx, c in enumerate(raw_chunks)
             ]
 
             chunks_stored = await vector_service.upsert_chunks(

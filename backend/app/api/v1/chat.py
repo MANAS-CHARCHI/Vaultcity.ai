@@ -83,6 +83,7 @@ async def send_chat_message(
         query=query_text,
         user_id=str(current_user.id),
         db=db,
+        owner_name=current_user.username,
     )
 
     reply_text = rag_result["reply"]

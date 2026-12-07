@@ -45,7 +45,7 @@ jobs:
           SERVER_USER: ${{ secrets.SERVER_USER || 'ubuntu' }}
           SERVER_PORT: ${{ secrets.SERVER_PORT || '22' }}
           SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
-          DEPLOY_DIR: ${{ secrets.DEPLOY_DIR || '/opt/vaultcity' }}
+          DEPLOY_DIR: ${{ secrets.DEPLOY_DIR || '/home/ubuntu/vaultcity/Vaultcity.ai' }}
           BRANCH: ${{ github.ref_name }}
         run: |
           if [ -z "$SERVER_HOST" ] || [ -z "$SERVER_SSH_KEY" ]; then
