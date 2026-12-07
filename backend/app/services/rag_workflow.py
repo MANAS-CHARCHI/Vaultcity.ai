@@ -30,13 +30,14 @@ from typing import Any, Dict, List, Optional, Tuple, TypedDict
 import uuid
 
 from langgraph.graph import END, START, StateGraph
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.document_chunk import DocumentChunk
 from app.models.file import FileDocument
 from app.models.user import User
+from app.services.agent_tools import extract_search_keywords
 from app.services.openrouter_client import openrouter_client
 from app.services.ingestion_service import _embed_chunk_text
 from app.services.vector_service import vector_service
@@ -45,7 +46,7 @@ logger = logging.getLogger("vaultcity.rag_workflow")
 
 # Minimum cosine similarity threshold (calibrated for 384-dim semantic embeddings)
 MIN_RAG_SIMILARITY = 0.05
-RAG_TOP_K = 10
+RAG_TOP_K = 12
 RAG_SIMILARITY_PERCENT = 70
 
 # Haiku system prompt enforcing focused required information, user identity, & real-time date awareness
@@ -57,25 +58,31 @@ HAIKU_SYSTEM_PROMPT = (
     "- Today's Real-Time Reference Date: {current_date_str}.\n"
     "- CRITICAL TEMPORAL RULE: Today ({iso_date}) is the current, latest reference day. "
     "Any journey date, ticket date, booking, or deadline >= {iso_date} is upcoming/future; dates < {iso_date} are in the past.\n"
+    "- CRITICAL OWNERSHIP & IDENTITY RULE:\n"
+    "  * A personal vault may contain documents belonging to OTHER family members (e.g., parents, spouse, siblings) as well as employer/deductor corporate IDs (e.g., Deductor PAN/TAN on Salary Slips or Form 16A).\n"
+    "  * When {user_display_name} asks for 'my' Aadhaar, PAN, DOB, salary, or details, ONLY return values explicitly belonging to `{user_display_name}` (matching their name/employee section). NEVER substitute a family member's Aadhaar/PAN or an employer's Deductor PAN!\n"
+    "  * If no document for `{user_display_name}` contains the requested ID, reply strictly \"Not found\" — NEVER claim a family member's ID is {user_display_name}'s.\n"
     "- When the user asks like 'who am I', 'what is my name', 'my resume', 'my experience', 'my father', 'my aadhaar', 'my salary', 'my train', 'my ticket' or similar questions, answer directly using the person's identity and details documented in their vault files.\n\n"
     "STRICT OUTPUT INSTRUCTIONS:\n"
-    "1. FOCUS ON WHAT IS ACTUALLY REQUIRED: Output ONLY the important information / key detail the user is asking for (e.g. the specific name, number, ID, date, role, or amount).\n"
-    "2. FORMAT: Enclose every specific value/name/number/ID/date/amount/job title in backticks like `value` (e.g. `CGGPC3460G`, `Manas Charchi`, `4321 8765 2109`, `₹18,000`). This allows the user to copy only that specific detail with one click.\n"
-    "3. NOTE (ONLY IF REQUIRED): If and only if critical supporting context or clarification is essential, add a single short line below prefixed with 'Note: ' (e.g. 'Note: Journey on 02 Dec 2026.'). If no note is needed, output ONLY the direct value.\n"
-    "4. SHORT AND QUICK: Zero conversational filler, no 'Based on the documents...', no pleasantries, and no preamble.\n"
-    "5. Answer using ONLY the provided document embedding excerpts. If not present in the excerpts, reply strictly:\n"
-    "   \"No data found\"\n"
-    "6. Do NOT list source document filenames in your answer text; sources are tracked automatically in citation references."
+    "1. IGNORE UNIMPORTANT THINGS: Ignore boilerplate headers, footers, legal disclaimers, T&Cs, corporate metadata (CIN, helplines, office addresses, Deductor PAN), and unrelated rows/fields in excerpts.\n"
+    "2. DIRECT ANSWER ONLY: In `answer`, output ONLY the exact requested value/fact in backticks like `value` (e.g. `CGGPC3460G`, `4321 8765 2109`, `₹37,240`). Zero intro/outro text, no 'Based on...', no 'Your ... is', no repeating the question, and NEVER dump unrequested fields.\n"
+    "3. NOTE ONLY WHEN ESSENTIAL: Omit 'Note: ...' for normal answers. Add a single short 'Note: ...' line inside `answer` ONLY if genuinely essential to prevent confusion (e.g. clarifying family ownership or key date).\n"
+    "4. EXACT SOURCE ATTRIBUTION: In `sources`, list ONLY the exact `Source:` filename(s) from the excerpts below where you actually got the answer (1 file if answered from 1 document; multiple files if combining facts from multiple documents). NEVER include unrelated files or other people's files!\n"
+    "5. Answer using ONLY the provided document embedding excerpts. If not present for the asked person, return strictly:\n"
+    "   {{\"answer\": \"Not found\", \"sources\": []}}\n"
+    "6. Do NOT write source filenames inside `answer`. Return strictly compact single-line JSON with NO markdown fences:\n"
+    "   {{\"answer\": \"...\", \"sources\": [\"exact_filename.pdf\"]}}"
 )
 
 HAIKU_USER_TEMPLATE = (
     "Today's Real-Time Date: {current_date_str}\n"
     "Authenticated User: {user_display_name}\n"
+    "Known Family & Profile Context:\n{family_context}\n"
     "Targeted Vault Document(s): {target_docs}\n"
     "AI Question Analysis: {explanation}\n"
     "User Query: {query}\n\n"
     "Verified Document Embedding Excerpts:\n{context}\n\n"
-    "Extract and show ONLY the important information/value requested in backticks (`value`), and add a short 'Note: ...' only if required. If not found, reply strictly: 'No data found'."
+    "Ignore unimportant boilerplate/side details. Return compact single-line JSON with `answer` (exact requested value(s) in backticks, or 'Not found') and `sources` (ONLY the exact excerpt Source filename(s) used)."
 )
 
 
@@ -166,6 +173,7 @@ async def explain_query_node(state: RAGState) -> Dict[str, Any]:
     stmt = select(
         FileDocument.id,
         FileDocument.filename,
+        FileDocument.original_filename,
         FileDocument.document_type,
         FileDocument.category,
     ).where(
@@ -177,7 +185,8 @@ async def explain_query_node(state: RAGState) -> Dict[str, Any]:
     doc_catalog = [
         {
             "id": str(d.id),
-            "filename": d.filename,
+            "filename": d.original_filename or d.filename,
+            "alt_filename": d.filename,
             "document_type": d.document_type or "Document",
             "category": d.category,
         }
@@ -211,37 +220,71 @@ async def explain_query_node(state: RAGState) -> Dict[str, Any]:
         f"- \"explanation\": 1 sentence explaining which document answers this question and what specific value to extract."
     )
 
-    # Fast deterministic search term extraction (0 tokens, instant)
+    # Fast deterministic search term extraction & relevance-scored document targeting (0 tokens, instant)
     clean_words = [
         w for w in re.findall(r"\b[A-Za-z0-9_-]+\b", query)
-        if w.lower() not in {"what", "is", "my", "the", "in", "a", "of", "and", "to", "for", "me", "show"}
+        if w.lower() not in {"what", "whats", "is", "my", "the", "in", "a", "of", "and", "to", "for", "me", "show", "can", "you", "get", "check"}
     ]
-    explanation_data: Dict[str, Any] = {
-        "intent": "General vault query",
-        "target_documents": [d["filename"] for d in doc_catalog[:3]],
-        "explanation": f"Retrieves documents related to '{query}' from user's vault.",
-        "search_terms": clean_words or [query],
-    }
-    tokens_explanation = 0
+    q_lower = query.lower()
+    owner_first = (user_info.get("username") or "").strip().lower().split()[0] if user_info.get("username") else ""
 
-    if openrouter_client.is_configured:
-        try:
-            raw_text, token_info = await openrouter_client.call_chat(
-                messages=[{"role": "user", "content": prompt}],
-                user_id=uid_str,
-                call_type="query_explanation",
-                model=settings.OPENROUTER_FAST_MODEL or "qwen/qwen-2.5-7b-instruct",
-                max_tokens=250,
-                temperature=0.1,
-            )
-            tokens_explanation = int(token_info.get("total_tokens", 0))
-            clean_json = re.sub(r"^```json\s*", "", raw_text.strip(), flags=re.IGNORECASE)
-            clean_json = re.sub(r"\s*```$", "", clean_json)
-            parsed = json.loads(clean_json)
-            if isinstance(parsed, dict) and "search_terms" in parsed:
-                explanation_data = parsed
-        except Exception as exc:
-            logger.warning("AI query explanation fallback for '%s': %s", query, exc)
+    def _score_doc(doc_item: Dict[str, Any]) -> int:
+        hay = f"{doc_item.get('filename', '')} {doc_item.get('document_type', '')} {doc_item.get('category', '')}".lower()
+        score = 0
+        for kw in clean_words:
+            kw_l = kw.lower()
+            if kw_l in hay or (kw_l.startswith("aadhar") and "aadhar" in hay.replace("aadhaar", "aadhar")):
+                score += 10
+        if "aadhar" in q_lower.replace("aadhaar", "aadhar") and ("aadhar" in hay or "aadhaar" in hay):
+            score += 15
+        if "pan" in q_lower and ("pan" in hay or "cggpc" in hay or "form 16" in hay or "salary" in hay or "ppf" in hay):
+            score += 8
+        if owner_first and len(owner_first) > 2 and owner_first in hay and "my" in q_lower:
+            score += 5
+        return score
+
+    scored_docs = sorted(doc_catalog, key=_score_doc, reverse=True)
+    matched_targets = [d["filename"] for d in scored_docs if _score_doc(d) > 0][:4]
+    if not matched_targets:
+        matched_targets = [d["filename"] for d in doc_catalog[:3]]
+
+    pre_ai_exp = state.get("ai_explanation")
+    if pre_ai_exp and isinstance(pre_ai_exp, dict) and pre_ai_exp.get("explanation"):
+        # Already explained and targeted by Qwen 3 235B Router Gate (0 extra LLM round-trips!)
+        explanation_data = {
+            "intent": pre_ai_exp.get("intent") or "AI-explained query",
+            "target_documents": pre_ai_exp.get("target_documents") or matched_targets,
+            "explanation": pre_ai_exp.get("explanation"),
+            "search_terms": pre_ai_exp.get("search_terms") or clean_words or [query],
+        }
+        tokens_explanation = 0
+    else:
+        explanation_data = {
+            "intent": "General vault query",
+            "target_documents": matched_targets,
+            "explanation": f"Retrieves documents matching {', '.join(clean_words) or query} belonging to {user_info.get('username', 'User')}.",
+            "search_terms": clean_words or [query],
+        }
+        tokens_explanation = 0
+        # Deterministic search terms run in <1ms with 0 extra LLM latency; only use LLM expansion if explicitly enabled
+        if getattr(settings, "ENABLE_AI_QUERY_EXPANSION", False) and openrouter_client.is_configured:
+            try:
+                raw_text, token_info = await openrouter_client.call_chat(
+                    messages=[{"role": "user", "content": prompt}],
+                    user_id=uid_str,
+                    call_type="query_explanation",
+                    model=settings.BEDROCK_DEFAULT_MODEL if openrouter_client.use_bedrock else (settings.OPENROUTER_DEFAULT_MODEL or "qwen/qwen-2.5-72b-instruct"),
+                    max_tokens=250,
+                    temperature=0.1,
+                )
+                tokens_explanation = int(token_info.get("total_tokens", 0))
+                clean_json = re.sub(r"^```json\s*", "", raw_text.strip(), flags=re.IGNORECASE)
+                clean_json = re.sub(r"\s*```$", "", clean_json)
+                parsed = json.loads(clean_json)
+                if isinstance(parsed, dict) and "search_terms" in parsed:
+                    explanation_data = parsed
+            except Exception as exc:
+                logger.warning("AI query explanation fallback for '%s': %s", query, exc)
 
     return {
         "user_info": user_info,
@@ -264,12 +307,13 @@ async def embed_query_node(state: RAGState) -> Dict[str, Any]:
     username = (user_info.get("username") or "").strip()
 
     ai_exp = state.get("ai_explanation") or {}
+    exp_text = (ai_exp.get("explanation") or "").strip()
     terms = ai_exp.get("search_terms") or []
     target_docs = ai_exp.get("target_documents") or []
 
-    # Elaborate search text with user identity context, expanded keywords, and document names
-    expanded_parts = [query]
-    if username and username.lower() not in ("user", "") and username.lower() not in query.lower():
+    # Elaborate search text with clarified question, user identity, expanded keywords, and document names
+    expanded_parts = [exp_text or query]
+    if username and username.lower() not in ("user", "") and username.lower() not in (exp_text or query).lower():
         expanded_parts.append(username)
     expanded_parts.extend(terms)
     expanded_parts.extend(target_docs)
@@ -312,35 +356,113 @@ async def retrieve_embeddings_node(state: RAGState) -> Dict[str, Any]:
         top_k=RAG_TOP_K,
     )
 
+    # Clean target_docs (strip any trailing '(DocumentType)' suffix if router copied display label)
+    clean_targets: List[str] = []
+    for td in target_docs:
+        td_s = str(td or "").strip()
+        if td_s:
+            clean_targets.append(td_s)
+            stripped = re.sub(r"\s*\([^)]*\)\s*$", "", td_s).strip()
+            if stripped and stripped != td_s:
+                clean_targets.append(stripped)
+
     # Prioritize chunks from target documents identified by AI
     target_fids = [
-        uuid.UUID(d["id"]) for d in doc_catalog
-        if d["filename"] in target_docs or any(td in d["filename"] for td in target_docs)
+        uuid.UUID(d["id"])
+        for d in doc_catalog
+        if any(
+            td.lower() == (d.get("filename") or "").lower()
+            or td.lower() == (d.get("alt_filename") or "").lower()
+            or td.lower() in (d.get("filename") or "").lower()
+            for td in clean_targets
+        )
     ]
     target_res: List[Dict[str, Any]] = []
     if target_fids:
         target_res = await vector_service.search_similar(
             db=db,
             user_id=uid,
-            query_embedding=query_vec,
+            query_embedding=exp_vec,
             top_k=5,
             file_ids=target_fids,
         )
+        # Always include leading chunks (Page 1 / chunk 0-2) of target files so headers/IDs/dates aren't buried by boilerplate
+        lead_stmt = (
+            select(DocumentChunk)
+            .where(DocumentChunk.user_id == uid, DocumentChunk.file_id.in_(target_fids))
+            .order_by(DocumentChunk.chunk_index.asc())
+            .limit(min(6, 3 * len(target_fids)))
+        )
+        lead_rows = await db.execute(lead_stmt)
+        for ch in lead_rows.scalars().all():
+            target_res.append({
+                "id": str(ch.id),
+                "file_id": str(ch.file_id),
+                "chunk_index": ch.chunk_index,
+                "page_number": ch.page_number,
+                "content": ch.content,
+                "metadata": ch.metadata_json or {},
+                "similarity": 0.90,
+            })
+
+    # Hybrid SQL ILIKE keyword search (rescues exact names, PNRs, numbers, dates missed by bag-of-words hash embeddings)
+    kw_source = " ".join([
+        state.get("query", ""),
+        ai_exp.get("explanation") or "",
+        " ".join(ai_exp.get("search_terms") or []),
+    ])
+    kw_tokens = extract_search_keywords(kw_source)
+    kw_chunks: List[Dict[str, Any]] = []
+    if kw_tokens:
+        kw_filters = [DocumentChunk.content.ilike(f"%{kw}%") for kw in kw_tokens[:10]]
+        kw_filters.extend(FileDocument.original_filename.ilike(f"%{kw}%") for kw in kw_tokens[:6])
+        kw_stmt = (
+            select(DocumentChunk)
+            .join(FileDocument, FileDocument.id == DocumentChunk.file_id)
+            .where(
+                DocumentChunk.user_id == uid,
+                FileDocument.scan_status == "indexed",
+                or_(*kw_filters),
+            )
+            .order_by(DocumentChunk.chunk_index.asc())
+            .limit(12)
+        )
+        kw_res = await db.execute(kw_stmt)
+        for ch in kw_res.scalars().all():
+            txt_low = (ch.content or "").lower()
+            hits = sum(1 for kw in kw_tokens if kw.lower() in txt_low)
+            kw_chunks.append({
+                "id": str(ch.id),
+                "file_id": str(ch.file_id),
+                "chunk_index": ch.chunk_index,
+                "page_number": ch.page_number,
+                "content": ch.content,
+                "metadata": ch.metadata_json or {},
+                "similarity": min(0.95, 0.70 + 0.05 * hits),
+            })
 
     # Merge by chunk ID, keeping the highest similarity match
     candidate_map: Dict[str, Dict[str, Any]] = {}
-    for c in res1 + res2 + target_res:
+    for c in res1 + res2 + target_res + kw_chunks:
         cid = c["id"]
         if cid not in candidate_map or c["similarity"] > candidate_map[cid]["similarity"]:
             candidate_map[cid] = c
 
-    # Strictly enforce similarity threshold
+    # Strictly enforce similarity threshold and prioritize chunks from AI-targeted documents
+    target_fid_strs = {str(fid) for fid in target_fids}
     relevant_chunks = [
         c for c in candidate_map.values()
         if float(c.get("similarity", 0.0)) >= MIN_RAG_SIMILARITY
     ]
-    # Sort by similarity descending, take top RAG_TOP_K
-    relevant_chunks.sort(key=lambda x: float(x.get("similarity", 0.0)), reverse=True)
+    # Put target document chunks first (with leading chunks ahead of trailing boilerplate), then highest similarity
+    relevant_chunks.sort(
+        key=lambda x: (
+            1 if str(x.get("file_id", "")) in target_fid_strs else 0,
+            round(float(x.get("similarity", 0.0)), 3),
+            -int(x.get("chunk_index", 0)),
+        ),
+        reverse=True,
+    )
     relevant_chunks = relevant_chunks[:RAG_TOP_K]
 
     if not relevant_chunks:
@@ -356,7 +478,7 @@ async def retrieve_embeddings_node(state: RAGState) -> Dict[str, Any]:
         stmt = select(FileDocument).where(FileDocument.id.in_(missing_ids))
         res = await db.execute(stmt)
         for doc in res.scalars().all():
-            file_map[str(doc.id)] = doc.filename
+            file_map[str(doc.id)] = doc.original_filename or doc.filename
 
     annotated: List[Dict[str, Any]] = []
     chunk_sources: List[str] = []
@@ -369,7 +491,7 @@ async def retrieve_embeddings_node(state: RAGState) -> Dict[str, Any]:
         item["filename"] = fname
         annotated.append(item)
 
-    # Prioritize documents identified by the AI as target_documents
+    # Prioritize documents identified by the AI as target_documents (AI synthesis node picks final exact sources)
     prioritized_sources: List[str] = []
     for td in target_docs:
         for s in chunk_sources:
@@ -379,10 +501,7 @@ async def retrieve_embeddings_node(state: RAGState) -> Dict[str, Any]:
         if s not in prioritized_sources:
             prioritized_sources.append(s)
 
-    # Limit to top 1-2 directly connected files (if 1 is connected, 1 is enough)
-    final_sources = prioritized_sources[:2] if len(prioritized_sources) > 1 else prioritized_sources[:1]
-
-    return {"retrieved_chunks": annotated, "sources": final_sources}
+    return {"retrieved_chunks": annotated, "sources": prioritized_sources}
 
 
 async def grade_and_format_context_node(state: RAGState) -> Dict[str, Any]:
@@ -447,6 +566,17 @@ async def generate_haiku_answer_node(state: RAGState) -> Dict[str, Any]:
     full_date_str = realtime_ctx.get("full_date_str") or datetime.now(timezone.utc).strftime("%A, %d %B %Y")
     iso_date = realtime_ctx.get("iso_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
+    family_context = "(None)"
+    try:
+        from app.services.memory_service import memory_service
+        mem_md = await memory_service.load_user_memory(uid_str)
+        if "## 2. Family & Dependents" in mem_md:
+            sec2 = mem_md.split("## 2. Family & Dependents", 1)[1].split("## 3.", 1)[0].strip()
+            if sec2:
+                family_context = sec2[:800]
+    except Exception:
+        pass
+
     system_prompt = HAIKU_SYSTEM_PROMPT.format(
         user_display_name=username,
         user_email=email,
@@ -456,12 +586,17 @@ async def generate_haiku_answer_node(state: RAGState) -> Dict[str, Any]:
     prompt = HAIKU_USER_TEMPLATE.format(
         current_date_str=full_date_str,
         user_display_name=username,
+        family_context=family_context,
         target_docs=target_docs_str,
         explanation=explanation_summary,
         query=query,
         context=context_text,
     )
-    qwen_model = settings.OPENROUTER_DEFAULT_MODEL or "qwen/qwen-2.5-72b-instruct"
+    qwen_model = (
+        settings.BEDROCK_DEFAULT_MODEL
+        if openrouter_client.use_bedrock
+        else (settings.OPENROUTER_DEFAULT_MODEL or "qwen/qwen-2.5-72b-instruct")
+    )
     existing_tokens = int(state.get("tokens_used", 0))
 
     try:
@@ -482,18 +617,74 @@ async def generate_haiku_answer_node(state: RAGState) -> Dict[str, Any]:
     new_tokens = int(token_info.get("total_tokens", 0))
     total_tokens = existing_tokens + new_tokens
 
-    # Grounded fallback if no LLM response (e.g. offline or API key not yet set)
+    # Grounded fallback & AI-verified exact source attribution
+    retrieved_chunks = state.get("retrieved_chunks", [])
+    allowed_sources: List[str] = []
+    for c in retrieved_chunks:
+        fn = c.get("filename")
+        if fn and fn not in allowed_sources and "user_memory" not in fn.lower():
+            allowed_sources.append(fn)
+
+    def _resolve_allowed_sources(raw_srcs: List[Any]) -> List[str]:
+        resolved: List[str] = []
+        for rs in raw_srcs:
+            rs_clean = str(rs or "").strip()
+            if not rs_clean or "user_memory" in rs_clean.lower():
+                continue
+            matched = next((a for a in allowed_sources if a.lower() == rs_clean.lower()), None)
+            if not matched:
+                matched = next(
+                    (a for a in allowed_sources if rs_clean.lower() in a.lower() or a.lower() in rs_clean.lower()),
+                    None,
+                )
+            if matched and matched not in resolved:
+                resolved.append(matched)
+        return resolved
+
+    final_sources: List[str] = []
     if not reply_text or not reply_text.strip():
         if context_text and "(No relevant document passages found)" not in context_text:
             first_passage = context_text.split("\n\n")[0].strip()
             final_reply = f"Here is the relevant information found in your vault:\n\n{first_passage}"
+            final_sources = allowed_sources[:1]
         else:
-            final_reply = "No relevant document passages found in your vault."
+            final_reply = "Not found"
+            final_sources = []
     else:
-        final_reply = reply_text.strip()
+        raw_s = reply_text.strip()
+        clean_json = re.sub(r"```json|```", "", raw_s, flags=re.IGNORECASE).strip()
+        m_json = re.search(r"\{.*\}", clean_json, re.DOTALL)
+        parsed_ok = False
+        if m_json:
+            try:
+                parsed = json.loads(m_json.group(0))
+                if isinstance(parsed, dict) and "answer" in parsed:
+                    final_reply = str(parsed.get("answer") or "").strip() or "Not found"
+                    final_sources = _resolve_allowed_sources(parsed.get("sources") or [])
+                    parsed_ok = True
+            except Exception:
+                pass
+        if not parsed_ok:
+            final_reply = raw_s
+
+        if final_reply.lower() in ("no data found", "not found"):
+            final_reply = "Not found"
+            final_sources = []
+        elif not final_sources:
+            # Deterministic backup: match backtick entities from final_reply against chunk content
+            entities = [e.strip() for e in re.findall(r"`([^`]+)`", final_reply) if len(e.strip()) >= 3]
+            if entities:
+                for c in retrieved_chunks:
+                    c_txt = (c.get("content") or "").lower()
+                    fn = c.get("filename")
+                    if fn and fn not in final_sources and any(e.lower() in c_txt for e in entities):
+                        final_sources.append(fn)
+            if not final_sources:
+                final_sources = allowed_sources[:1]
 
     return {
         "reply": final_reply,
+        "sources": final_sources,
         "tokens_used": total_tokens,
         "token_info": token_info,
     }
@@ -501,7 +692,7 @@ async def generate_haiku_answer_node(state: RAGState) -> Dict[str, Any]:
 
 async def no_embeddings_fallback_node(state: RAGState) -> Dict[str, Any]:
     """Handle queries when no matching document embeddings exist."""
-    reply = "No data found"
+    reply = "Not found"
     tokens_used = int(state.get("tokens_used", 0))
     return {
         "reply": reply,
@@ -552,6 +743,7 @@ async def run_assistant_rag(
     query: str,
     user_id: str,
     db: AsyncSession,
+    ai_expansion: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Execute the LangGraph RAG workflow strictly against document embeddings using Claude Haiku.
@@ -568,7 +760,7 @@ async def run_assistant_rag(
     )
     if chunk_check.scalar_one_or_none() is None:
         return {
-            "reply": "No data found",
+            "reply": "Not found",
             "sources": [],
             "tokens_used": 0,
             "token_info": {"total_tokens": 0},
@@ -579,6 +771,8 @@ async def run_assistant_rag(
         "user_id": str(user_id),
         "db": db,
     }
+    if ai_expansion:
+        initial_state["ai_explanation"] = ai_expansion
     final_state = await assistant_rag_graph.ainvoke(initial_state)
     return {
         "reply": final_state.get("reply", ""),

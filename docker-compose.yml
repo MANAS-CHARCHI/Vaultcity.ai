@@ -6,8 +6,8 @@ networks:
 volumes:
   postgres_data:
     name: vault_postgres_data
-  minio_data:
-    name: vault_minio_data
+  redis_data:
+    name: vault_redis_data
 
 services:
   db:
@@ -32,24 +32,17 @@ services:
       retries: 5
     networks:
       - vault_network
-
-  minio:
-    image: pgsty/silo:RELEASE.2026-10-26T00-00-00Z
-    container_name: vault_minio
+  redis:
+    image: redis:7-alpine
+    container_name: vault_redis
     restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-vault_minio_admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-vault_minio_secret}
-    ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    command: redis-server --appendonly yes
     volumes:
-      - minio_data:/data
+      - redis_data:/data
     healthcheck:
-      test: [ "CMD", "mc", "ready", "local" ]
-      interval: 10s
-      timeout: 5s
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 3s
       retries: 5
     networks:
       - vault_network
@@ -62,7 +55,7 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vault_user}:${POSTGRES_PASSWORD:-vault_secure_password}@db:5432/${POSTGRES_DB:-vault_db}
-      REDIS_URL: ${REDIS_URL:-redis://default:redis_oracle_manas@129.225.119.26:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-105470440264-7ep9hin2tddk14jba8agmbddbcl6j12r.apps.googleusercontent.com}
       SECRET_KEY: ${SECRET_KEY:-change-this-to-a-super-secure-random-secret-key-in-prod}
       VECTOR_DIMENSION: ${VECTOR_DIMENSION:-384}
@@ -77,10 +70,18 @@ services:
       CLAMAV_HOST: ${CLAMAV_HOST:-129.225.125.217}
       CLAMAV_PORT: ${CLAMAV_PORT:-3310}
       FILE_LOG_DIR: /app/logs
-      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      FRONTEND_URL: ${FRONTEND_URL:-https://vaultcity.manascharchi.space}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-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}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-4-5-20251001}
       ANTHROPIC_SONNET_MODEL: ${ANTHROPIC_SONNET_MODEL:-claude-sonnet-4-5-20250929}
+      LLM_PROVIDER: ${LLM_PROVIDER:-bedrock}
+      AWS_BEDROCK_REGION: ${AWS_BEDROCK_REGION:-ap-southeast-2}
+      AWS_BEARER_TOKEN_BEDROCK: ${AWS_BEARER_TOKEN_BEDROCK:-ABSKQmVkcm9ja0FQSUtleS00ZWZqLWF0LTkyMjM2NDg2MjU5MjpzeHhOUDdzTE5nV0VYWUFScERRYmFRMHdXZFp0bEZRQ1BSL0RLWGVqTkpKOVdBQlhRenJGd0dVZ3lEYz0=}
+      BEDROCK_DEFAULT_MODEL: ${BEDROCK_DEFAULT_MODEL:-qwen.qwen3-235b-a22b-2507-v1:0}
+      BEDROCK_BACKUP_MODEL: ${BEDROCK_BACKUP_MODEL:-qwen.qwen3-next-80b-a3b}
+      BEDROCK_FAST_MODEL: ${BEDROCK_FAST_MODEL:-qwen.qwen3-32b-v1:0}
+      BEDROCK_ROUTER_MODEL: ${BEDROCK_ROUTER_MODEL:-qwen.qwen3-235b-a22b-2507-v1:0}
+      BEDROCK_VISION_MODEL: ${BEDROCK_VISION_MODEL:-qwen.qwen3-vl-235b-a22b}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -91,33 +92,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - vault_network
-
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    container_name: vault_frontend
-    restart: unless-stopped
-    ports:
-      - "${FRONTEND_PORT:-3000}:3000"
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
-    networks:
-      - vault_network
-  # nginx:
-  #   build:
-  #     context: ./docker/nginx
-  #     dockerfile: Dockerfile
-  #   container_name: vault_nginx
-  #   restart: unless-stopped
-  #   ports:
-  #     - "${NGINX_HTTP_PORT:-80}:80"
-  #     - "${NGINX_HTTPS_PORT:-443}:443"
-  #   depends_on:
-  #     - backend
-  #     - frontend
-  #   networks:
-  #     - vault_network

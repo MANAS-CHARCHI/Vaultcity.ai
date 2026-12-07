@@ -30,6 +30,18 @@ class Settings(BaseSettings):
     # Host-mounted File Pipeline Logs (persisted in ./logs on host + docker logs stdout)
     FILE_LOG_DIR: str = "/app/logs"
 
+    # Primary LLM Provider Selection ("auto" prefers Bedrock if configured, else OpenRouter)
+    LLM_PROVIDER: str = "auto"
+
+    # Amazon Bedrock Converse API (Bearer Token Auth via AWS_BEARER_TOKEN_BEDROCK - Qwen Only)
+    AWS_BEARER_TOKEN_BEDROCK: Optional[str] = None
+    AWS_BEDROCK_REGION: str = "ap-southeast-2"
+    BEDROCK_DEFAULT_MODEL: str = "qwen.qwen3-235b-a22b-2507-v1:0"
+    BEDROCK_FAST_MODEL: str = "qwen.qwen3-32b-v1:0"
+    BEDROCK_BACKUP_MODEL: str = "qwen.qwen3-next-80b-a3b"
+    BEDROCK_ROUTER_MODEL: str = "qwen.qwen3-235b-a22b-2507-v1:0"
+    BEDROCK_VISION_MODEL: str = "qwen.qwen3-vl-235b-a22b"
+
     # OpenRouter Unified Gateway (Jev Decision Router + Qwen 2.5 Text/Reasoning)
     OPENROUTER_API_KEY: Optional[str] = None
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"

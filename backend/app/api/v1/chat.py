@@ -116,7 +116,7 @@ async def send_chat_message(
         conversation_id=conv.id,
         sender="assistant",
         content=reply_text,
-        sources=sources[:5],
+        sources=sources[:10],
         tokens_used=tokens_used,
         created_at=now,
     )
@@ -129,20 +129,24 @@ async def send_chat_message(
     await delete_cache(make_user_tokens_cache_key(str(current_user.id)))
 
     # Asynchronous Post-Chat Knowledge Distillation into user_memory.md (0 user wait time)
-    from app.services.memory_service import memory_service
-    background_tasks.add_task(
-        memory_service.distill_and_update_memory,
-        user_id=str(current_user.id),
-        query=query_text,
-        reply=reply_text,
-    )
+    # Only distill when RAG / Agent answered with real info (not from memory cache, casual chat, or Not found)
+    reply_low = (reply_text or "").strip().lower()
+    if strategy_used not in ("memory_cache_ai", "casual_chat", "memory_direct_update") and reply_low not in ("not found", "no data found"):
+        from app.services.memory_service import memory_service
+        background_tasks.add_task(
+            memory_service.distill_and_update_memory,
+            user_id=str(current_user.id),
+            query=query_text,
+            reply=reply_text,
+            owner_name=current_user.username,
+        )
 
     return ChatMessageResponse(
         id=asst_msg_id,
         conversation_id=conv.id,
         sender="assistant",
         content=reply_text,
-        sources=sources[:5],
+        sources=sources[:10],
         interactive_options=interactive_opts,
         strategy_used=strategy_used,
         tokens_used=tokens_used,

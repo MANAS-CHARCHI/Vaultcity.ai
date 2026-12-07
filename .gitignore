@@ -54,3 +54,4 @@ postgres_data/
 docker_data/
 logs/
 tmp/
+docker-compose.yml

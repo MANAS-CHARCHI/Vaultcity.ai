@@ -491,12 +491,17 @@ async def _extract_and_summarize(
     category_hint: Optional[str] = None
     visible_text = full_text
 
-    # 2b. Strict Ingestion Guard: ONLY scanned/photocopy PDFs with near-zero digital text (< 40 chars)
-    # are sent to embedded image extraction. Digital PDFs (resumes, statements, e-Aadhaar) 100% bypass vision!
+    # 2b. Strict Ingestion Guard: Scanned/photocopy PDFs with near-zero digital text (< 40 chars)
+    # OR browser-printed image PDFs (< 240 chars containing only URL/image header text) use embedded image Vision.
+    # Genuine digital PDFs (resumes, statements, e-Aadhaar) bypass vision!
+    stripped_text = full_text.strip()
+    is_url_header_only = len(stripped_text) < 240 and any(
+        k in stripped_text.lower() for k in ("file://", "http://", "https://", ".jpg", ".jpeg", ".png", "blob:")
+    )
     is_scanned_or_short_pdf = (
         (ext == ".pdf" or mime == "application/pdf")
         and pages
-        and (pages[0].get("source_type") == "scanned_pdf" or len(full_text.strip()) < 40)
+        and (pages[0].get("source_type") == "scanned_pdf" or len(stripped_text) < 40 or is_url_header_only)
     )
     if is_scanned_or_short_pdf:
         try:
@@ -1133,18 +1138,7 @@ async def process_uploaded_file(
             except Exception as _e_sync:
                 logger.warning("Could not sync identity entities: %s", _e_sync)
 
-            # Ingestion-Time Profile Intelligence Agent: populates user_memory.md directly from document facts
-            try:
-                from app.services.memory_service import memory_service
-                await memory_service.extract_and_sync_profile_from_document(
-                    user_id=user_id,
-                    filename=fname,
-                    doc_type=doc_type,
-                    summary=clean_summary,
-                    text=(normalized_text or visible_text or ""),
-                )
-            except Exception as _e_mem:
-                logger.warning("Could not sync user_memory.md profile: %s", _e_mem)
+            # user_memory.md stays blank on file upload and is populated only selectively from Q&A when important.
 
             await _log_audit(
                 db,

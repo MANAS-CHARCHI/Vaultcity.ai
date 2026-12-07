@@ -19,7 +19,17 @@ import {
   UserSession,
 } from '../types';
 
-const API_BASE = '/api/v1';
+export const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || '').trim().replace(/\/+$/, '');
+export const API_BASE = BACKEND_URL ? `${BACKEND_URL}/api/v1` : '/api/v1';
+
+/** Resolve relative backend URLs (such as preview_url / download_url) when frontend runs separately from backend. */
+export function resolveBackendUrl(path?: string): string | undefined {
+  if (!path) return undefined;
+  if (/^(https?:|blob:|data:)/i.test(path)) {
+    return path;
+  }
+  return BACKEND_URL ? `${BACKEND_URL}${path.startsWith('/') ? '' : '/'}${path}` : path;
+}
 
 export const USER_KEY = 'vault_user';
 export const ACCESS_TOKEN_KEY = 'vault_access_token';
@@ -688,9 +698,9 @@ function mapApiFileToDocument(raw: any): DocumentFile {
     isPii: Boolean(raw.is_pii),
     s3Key: raw.s3_key || undefined,
     sha256: raw.sha256_hash || undefined,
-    previewUrl: raw.preview_url || undefined,
-    thumbnailUrl: raw.preview_url || undefined,
-    downloadUrl: raw.download_url || undefined,
+    previewUrl: resolveBackendUrl(raw.preview_url),
+    thumbnailUrl: resolveBackendUrl(raw.preview_url),
+    downloadUrl: resolveBackendUrl(raw.download_url),
     pageCount: Number(raw.page_count || 1),
   };
 }
@@ -851,5 +861,61 @@ export async function apiSendChatMessage(content: string, conversationId?: strin
 export async function apiGetTokenUsage(): Promise<import('../types').UserTokenSummary | null> {
   const res = await apiFetch('/tokens/my-usage');
   if (!res.ok) return null;
+  return res.json();
+}
+
+export interface UserMemoryResponse {
+  user_id: string;
+  s3_uri: string;
+  content: string;
+  fact_count: number;
+  last_updated: string;
+  sections: { title: string; items: string[] }[];
+}
+
+/** Fetch authenticated user's personal user_memory.md */
+export async function apiGetUserMemory(): Promise<UserMemoryResponse | null> {
+  const res = await apiFetch('/memory');
+  if (!res.ok) return null;
+  return res.json();
+}
+
+/** Save edited user_memory.md content to MinIO & Redis */
+export async function apiUpdateUserMemory(content: string): Promise<UserMemoryResponse> {
+  const res = await apiFetch('/memory', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.detail || 'Failed to save memory file.');
+  }
+  return res.json();
+}
+
+/** Rebuild/sync user_memory.md from all indexed vault documents */
+export async function apiSyncUserMemory(): Promise<{
+  status: string;
+  files_scanned: number;
+  facts_processed: number;
+  total_facts: number;
+  content: string;
+}> {
+  const res = await apiFetch('/memory/sync', { method: 'POST' });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.detail || 'Failed to sync memory from vault.');
+  }
+  return res.json();
+}
+
+/** Reset user_memory.md to a fresh blank template */
+export async function apiResetUserMemory(): Promise<UserMemoryResponse> {
+  const res = await apiFetch('/memory', { method: 'DELETE' });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.detail || 'Failed to reset memory file.');
+  }
   return res.json();
 }

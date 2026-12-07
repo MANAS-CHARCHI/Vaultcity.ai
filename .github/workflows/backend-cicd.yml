@@ -1,0 +1,90 @@
+name: Backend & DB Docker CI/CD
+
+on:
+  push:
+    branches:
+      - main
+      - development
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: backend-cicd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Validate & Build Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Python syntax
+        run: python3 -m compileall -q backend/app
+
+      - name: Validate docker-compose.prod.yml
+        run: docker compose -f docker-compose.prod.yml config --quiet
+
+      - name: Build & smoke-test backend image
+        run: |
+          docker build -t vault_backend:ci ./backend
+          docker run --rm --entrypoint python vault_backend:ci -c \
+            "from app.main import app; assert '/api/v1/health' in app.openapi()['paths']; print('Smoke OK')"
+
+  deploy:
+    name: Deploy Docker Compose to Server
+    needs: ci
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+    steps:
+      - name: Pull & restart Docker Compose stack via SSH
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER || 'ubuntu' }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT || '22' }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          DEPLOY_DIR: ${{ secrets.DEPLOY_DIR || '/opt/vaultcity' }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ -z "$SERVER_HOST" ] || [ -z "$SERVER_SSH_KEY" ]; then
+            echo "::error::Add SERVER_HOST and SERVER_SSH_KEY in GitHub Repository Secrets."
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "$SERVER_PORT" -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/id_deploy -p "$SERVER_PORT" "${SERVER_USER}@${SERVER_HOST}" bash -s <<EOF
+          set -euo pipefail
+          cd "${DEPLOY_DIR}"
+          git fetch origin "${BRANCH}"
+          git checkout "${BRANCH}"
+          git pull --ff-only origin "${BRANCH}"
+
+          mkdir -p logs
+
+          COMPOSE="docker compose -f docker-compose.prod.yml"
+          if [ -f ".env.prod" ]; then
+            COMPOSE="docker compose --env-file .env.prod -f docker-compose.prod.yml"
+          fi
+
+          \$COMPOSE up -d --build --remove-orphans
+
+          for i in \$(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/v1/health >/dev/null 2>&1; then
+              echo "Healthy: http://127.0.0.1:8000/api/v1/health (ready for Nginx)"
+              \$COMPOSE ps
+              docker image prune -f >/dev/null 2>&1 || true
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "ERROR: Backend failed healthcheck. Recent logs:"
+          \$COMPOSE logs --tail=50 backend
+          exit 1
+          EOF

@@ -11,11 +11,20 @@ import {
   Laptop,
   ShieldCheck,
   Sparkles,
+  FileText,
+  RefreshCw,
 } from "lucide-react";
 import { UserProfile, UserTokenSummary } from "../types";
 import { DevicesModal } from "./DevicesModal";
 import { PasswordModal } from "./PasswordModal";
-import { apiGetTokenUsage } from "../services/api";
+import {
+  apiGetTokenUsage,
+  apiGetUserMemory,
+  apiResetUserMemory,
+  apiSyncUserMemory,
+  apiUpdateUserMemory,
+  UserMemoryResponse,
+} from "../services/api";
 import { usePwa } from "../pwa/usePwa";
 
 interface SettingsViewProps {
@@ -44,18 +53,82 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showDevicesModal, setShowDevicesModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [tokenSummary, setTokenSummary] = useState<UserTokenSummary | null>(null);
+  const [memoryData, setMemoryData] = useState<UserMemoryResponse | null>(null);
+  const [memoryDraft, setMemoryDraft] = useState("");
+  const [memoryExpanded, setMemoryExpanded] = useState(false);
+  const [memorySyncing, setMemorySyncing] = useState(false);
+  const [memorySaving, setMemorySaving] = useState(false);
+  const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    async function loadTokens() {
+    async function loadTokensAndMemory() {
       try {
-        const data = await apiGetTokenUsage();
-        if (data) setTokenSummary(data);
+        const [tok, mem] = await Promise.all([
+          apiGetTokenUsage().catch(() => null),
+          apiGetUserMemory().catch(() => null),
+        ]);
+        if (tok) setTokenSummary(tok);
+        if (mem) {
+          setMemoryData(mem);
+          setMemoryDraft(mem.content);
+        }
       } catch (e) {
-        // Ignore token fetch errors
+        // Ignore fetch errors
       }
     }
-    loadTokens();
+    loadTokensAndMemory();
   }, []);
+
+  const handleSyncMemory = async () => {
+    setMemorySyncing(true);
+    setMemoryNotice(null);
+    try {
+      const res = await apiSyncUserMemory();
+      const refreshed = await apiGetUserMemory();
+      if (refreshed) {
+        setMemoryData(refreshed);
+        setMemoryDraft(refreshed.content);
+      } else {
+        setMemoryDraft(res.content);
+      }
+      setMemoryNotice(`Synced ${res.total_facts} facts from ${res.files_scanned} indexed file(s).`);
+    } catch (e: any) {
+      setMemoryNotice(e?.message || "Sync failed.");
+    } finally {
+      setMemorySyncing(false);
+    }
+  };
+
+  const handleSaveMemory = async () => {
+    if (!memoryDraft.trim()) return;
+    setMemorySaving(true);
+    setMemoryNotice(null);
+    try {
+      const updated = await apiUpdateUserMemory(memoryDraft);
+      setMemoryData(updated);
+      setMemoryDraft(updated.content);
+      setMemoryNotice("Saved user_memory.md to MinIO & Redis.");
+    } catch (e: any) {
+      setMemoryNotice(e?.message || "Save failed.");
+    } finally {
+      setMemorySaving(false);
+    }
+  };
+
+  const handleResetMemory = async () => {
+    setMemorySaving(true);
+    setMemoryNotice(null);
+    try {
+      const reset = await apiResetUserMemory();
+      setMemoryData(reset);
+      setMemoryDraft(reset.content);
+      setMemoryNotice("Reset user_memory.md to clean template.");
+    } catch (e: any) {
+      setMemoryNotice(e?.message || "Reset failed.");
+    } finally {
+      setMemorySaving(false);
+    }
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -249,6 +322,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </p>
           )}
         </form>
+      </div>
+
+      {/* Personal Memory Vault (user_memory.md) */}
+      <div className="bg-white dark:bg-[#1C1510] border border-orange-200/80 dark:border-[#2D2118] rounded-xl p-3.5 space-y-2.5 shadow-val">
+        <div className="flex items-center justify-between pb-1 border-b border-orange-100 dark:border-[#281D15]">
+          <h3 className="text-xs font-semibold text-stone-900 dark:text-white flex items-center">
+            <FileText className="w-3.5 h-3.5 mr-1.5 text-orange-500" /> personal memory vault (user_memory.md)
+          </h3>
+          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono">
+            {memoryData ? `${memoryData.fact_count} facts • MinIO + Redis` : "ready"}
+          </span>
+        </div>
+
+        <p className="text-[10px] text-stone-400 font-sans">
+          Automatically updated by Qwen when you upload documents or chat. Routed instantly on personal questions.
+        </p>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={handleSyncMemory}
+            disabled={memorySyncing}
+            className="flex items-center space-x-1.5 px-2.5 py-1 bg-orange-600 hover:bg-orange-700 text-white dark:bg-orange-500 dark:hover:bg-orange-400 dark:text-stone-950 rounded-lg text-xs font-mono font-semibold transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3 h-3 ${memorySyncing ? "animate-spin" : ""}`} />
+            <span>{memorySyncing ? "syncing..." : "sync from vault"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMemoryExpanded((v) => !v)}
+            className="px-2.5 py-1 bg-orange-50/70 dark:bg-[#251A12] border border-orange-200/80 dark:border-[#382A20] text-stone-700 dark:text-stone-300 rounded-lg text-xs font-mono cursor-pointer"
+          >
+            {memoryExpanded ? "hide .md editor" : "view / edit .md"}
+          </button>
+        </div>
+
+        {memoryExpanded && (
+          <div className="space-y-2 pt-1">
+            <textarea
+              value={memoryDraft}
+              onChange={(e) => setMemoryDraft(e.target.value)}
+              rows={10}
+              className="w-full bg-[#FFFCF9] dark:bg-[#140E0A] border border-orange-200/80 dark:border-[#382A20] rounded-lg p-2.5 text-[11px] text-stone-800 dark:text-stone-200 font-mono focus:outline-none focus:border-orange-500"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={handleResetMemory}
+                disabled={memorySaving}
+                className="px-2.5 py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 border border-rose-500/20 rounded text-xs font-mono cursor-pointer"
+              >
+                reset template
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveMemory}
+                disabled={memorySaving}
+                className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-mono font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {memorySaving ? "saving..." : "save .md"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {memoryNotice && (
+          <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-sans">
+            {memoryNotice}
+          </p>
+        )}
       </div>
 
       {/* Progressive Web App (PWA) Management */}

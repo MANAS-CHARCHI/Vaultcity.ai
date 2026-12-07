@@ -10,13 +10,12 @@ volumes:
     name: vault_redis_prod_data
 
 services:
-  # ---------------------------------------------------------------------------
-  # 1. PostgreSQL 16 with pgvector Extension
-  # ---------------------------------------------------------------------------
   db:
-    image: pgvector/pgvector:pg16
+    build:
+      context: ./docker/db
+      dockerfile: Dockerfile
     container_name: vault_prod_db
-    restart: always
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-vault_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vault_secure_password}
@@ -25,7 +24,7 @@ services:
       - postgres_prod_data:/var/lib/postgresql/data
       - ./docker/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vault_user} -d ${POSTGRES_DB:-vault_db}"]
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vault_user} -d ${POSTGRES_DB:-vault_db}" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -33,19 +32,18 @@ services:
     networks:
       - vault_prod_net
 
-  # ---------------------------------------------------------------------------
-  # 2. Redis 7 Cache & Rate Limiter (Password Protected)
-  # ---------------------------------------------------------------------------
   redis:
     image: redis:7-alpine
     container_name: vault_prod_redis
-    restart: always
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     command: >
-      sh -c "redis-server --appendonly yes --requirepass \"${REDIS_PASSWORD:-vault_secure_redis_pass}\""
+      sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"; else exec redis-server --appendonly yes; fi'
     volumes:
       - redis_prod_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-vault_secure_redis_pass}", "ping"]
+      test: [ "CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG; else redis-cli ping | grep -q PONG; fi" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -53,33 +51,82 @@ services:
     networks:
       - vault_prod_net
 
-  # ---------------------------------------------------------------------------
-  # 3. FastAPI Backend Service
-  # ---------------------------------------------------------------------------
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     image: vault_backend:prod
     container_name: vault_prod_backend
-    restart: always
-    command: [
-      "uvicorn", "app.main:app",
-      "--host", "0.0.0.0",
-      "--port", "8000",
-      "--workers", "4",
-      "--proxy-headers",
-      "--forwarded-allow-ips", "*"
-    ]
-    env_file:
-      - .env.prod
-    # INBOUND COMMUNICATION:
-    # Strictly binds port 8000 to the host loopback interface (127.0.0.1).
-    # Outside internet CANNOT access port 8000 directly. Only the host reverse proxy (Nginx) can talk to it.
+    restart: unless-stopped
+    command:
+      - uvicorn
+      - app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --workers
+      - "2"
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - "*"
+    environment:
+      # Core & Security
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      SECRET_KEY: ${SECRET_KEY:-change-this-to-a-super-secure-random-secret-key-in-prod}
+      FRONTEND_URL: ${FRONTEND_URL:-https://vaultcity.manascharchi.space}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-["https://vaultcity.manascharchi.space"]}
+      COOKIE_SECURE: ${COOKIE_SECURE:-True}
+      COOKIE_SAMESITE: ${COOKIE_SAMESITE:-none}
+
+      # Datastores
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vault_user}:${POSTGRES_PASSWORD:-vault_secure_password}@db:5432/${POSTGRES_DB:-vault_db}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      VECTOR_DIMENSION: ${VECTOR_DIMENSION:-384}
+
+      # Object Storage & Antivirus (set MINIO_ENDPOINT_URL empty for AWS S3)
+      USE_SAM_PIPELINE: ${USE_SAM_PIPELINE:-False}
+      MINIO_ENDPOINT_URL: ${MINIO_ENDPOINT_URL:-http://129.225.125.217:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-}
+      MINIO_REGION: ${MINIO_REGION:-ap-southeast-2}
+      MINIO_BUCKET: ${MINIO_BUCKET:-vault-uploads}
+      S3_QUARANTINE_BUCKET: ${S3_QUARANTINE_BUCKET:-vault-quarantine}
+      S3_SECURED_BUCKET: ${S3_SECURED_BUCKET:-vault-secured}
+      CLAMAV_HOST: ${CLAMAV_HOST:-129.225.125.217}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+
+      # Auth & Turnstile
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      TURNSTILE_ENABLED: ${TURNSTILE_ENABLED:-True}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+
+      # SMTP Email
+      SMTP_ENABLED: ${SMTP_ENABLED:-True}
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Vault City AI}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-True}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-False}
+      SMTP_VERIFY_SSL: ${SMTP_VERIFY_SSL:-True}
+
+      # AI Provider (Amazon Bedrock Qwen 3)
+      LLM_PROVIDER: ${LLM_PROVIDER:-bedrock}
+      AWS_BEDROCK_REGION: ${AWS_BEDROCK_REGION:-ap-southeast-2}
+      AWS_BEARER_TOKEN_BEDROCK: ${AWS_BEARER_TOKEN_BEDROCK:-}
+      BEDROCK_DEFAULT_MODEL: ${BEDROCK_DEFAULT_MODEL:-qwen.qwen3-235b-a22b-2507-v1:0}
+      BEDROCK_BACKUP_MODEL: ${BEDROCK_BACKUP_MODEL:-qwen.qwen3-next-80b-a3b}
+      BEDROCK_FAST_MODEL: ${BEDROCK_FAST_MODEL:-qwen.qwen3-32b-v1:0}
+      BEDROCK_ROUTER_MODEL: ${BEDROCK_ROUTER_MODEL:-qwen.qwen3-235b-a22b-2507-v1:0}
+      BEDROCK_VISION_MODEL: ${BEDROCK_VISION_MODEL:-qwen.qwen3-vl-235b-a22b}
+
+      FILE_LOG_DIR: /app/logs
     ports:
-      - "127.0.0.1:8000:8000"
-    # OUTBOUND COMMUNICATION:
-    # Explicit public DNS resolvers to ensure the container can reach AWS S3, AWS Lambda, Gmail SMTP, and AI APIs.
+      - "${BACKEND_BIND_HOST:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
     dns:
       - 8.8.8.8
       - 1.1.1.1

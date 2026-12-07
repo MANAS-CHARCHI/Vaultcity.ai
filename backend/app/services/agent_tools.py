@@ -15,10 +15,11 @@ from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.models.document_chunk import DocumentChunk
 from app.models.file import FileDocument
 from app.models.user import User
 from app.services.entity_extractor import get_user_entity_value
@@ -112,12 +113,100 @@ async def tool_get_user_entity(
         if clean_key in ("email", "my_email"):
             return {"found": True, "entity_key": clean_key, "value": user_row.email, "source": "user_profile"}
 
+    # Fallback: check user_memory.md Section 1/2/3 if user_entities table lacks the key
+    try:
+        from app.services.memory_service import memory_service
+        mem_md = await memory_service.load_user_memory(user_id)
+        search_terms = [clean_key.replace("_", " ")]
+        if "father" in clean_key:
+            search_terms.extend(["father", "father's name"])
+        elif "mother" in clean_key:
+            search_terms.extend(["mother", "mother's name"])
+        elif "spouse" in clean_key or "wife" in clean_key or "husband" in clean_key:
+            search_terms.extend(["spouse", "wife", "husband"])
+        for line in mem_md.splitlines():
+            s = line.strip()
+            if s.startswith("- **") and ":" in s:
+                lbl_part, val_part = s.split(":", 1)
+                lbl_low = lbl_part.replace("- **", "").replace("**", "").strip().lower()
+                if any(st in lbl_low for st in search_terms):
+                    val_clean = val_part.split("*(Verified")[0].split("*(Updated")[0].split("*(User Note")[0].strip().strip("`")
+                    if val_clean:
+                        return {"found": True, "entity_key": clean_key, "value": val_clean, "source": "user_memory_md"}
+    except Exception:
+        pass
+
+    # Fallback: check vault chunks for C/O, S/O, W/O, Father's Name when memory profile is empty
+    try:
+        rel_pat = None
+        if "father" in clean_key:
+            rel_pat = re.compile(r"(?:C/O|S/O|Father(?:'s)?\s*Name)[:\s]+([A-Za-z][A-Za-z .]{2,40})", re.IGNORECASE)
+        elif "mother" in clean_key:
+            rel_pat = re.compile(r"(?:Mother(?:'s)?\s*Name)[:\s]+([A-Za-z][A-Za-z .]{2,40})", re.IGNORECASE)
+        elif "spouse" in clean_key or "wife" in clean_key or "husband" in clean_key:
+            rel_pat = re.compile(r"(?:W/O|Spouse(?:'s)?\s*Name|Husband|Wife)[:\s]+([A-Za-z][A-Za-z .]{2,40})", re.IGNORECASE)
+        if rel_pat:
+            chunk_stmt = (
+                select(DocumentChunk.content)
+                .where(
+                    DocumentChunk.user_id == user_id,
+                    or_(
+                        DocumentChunk.content.ilike("%C/O%"),
+                        DocumentChunk.content.ilike("%S/O%"),
+                        DocumentChunk.content.ilike("%W/O%"),
+                        DocumentChunk.content.ilike("%Father%"),
+                        DocumentChunk.content.ilike("%Mother%"),
+                    ),
+                )
+                .limit(12)
+            )
+            c_res = await db.execute(chunk_stmt)
+            for (c_txt,) in c_res.all():
+                m_rel = rel_pat.search(c_txt or "")
+                if m_rel:
+                    cand = m_rel.group(1).split("\n")[0].strip(" ,:")
+                    if len(cand) > 2:
+                        return {"found": True, "entity_key": clean_key, "value": cand, "source": "vault_chunks_relation"}
+    except Exception:
+        pass
+
     return {
         "found": False,
         "entity_key": clean_key,
         "value": None,
         "message": f"No identity record found for '{entity_key}'.",
     }
+
+
+_KEYWORD_STOPWORDS = {
+    "what", "whats", "when", "where", "which", "who", "whom", "whose", "how",
+    "the", "and", "for", "from", "with", "about", "that", "this", "your", "mine",
+    "have", "has", "was", "were", "are", "is", "can", "you", "get", "check",
+    "find", "give", "show", "tell", "retrieve", "extract", "compare", "only",
+    "exact", "owner", "account", "document", "documents", "file", "files",
+    "vault", "official", "records", "details", "information", "number", "card",
+}
+
+
+def extract_search_keywords(text: str) -> List[str]:
+    """Extract meaningful non-stopword tokens (len >= 3) for SQL ILIKE hybrid search."""
+    raw_tokens = re.findall(r"[A-Za-z0-9]{3,}", (text or ""))
+    seen: set[str] = set()
+    keywords: List[str] = []
+    for tok in raw_tokens:
+        low = tok.lower()
+        if low in _KEYWORD_STOPWORDS or low in seen:
+            continue
+        seen.add(low)
+        keywords.append(tok)
+        # Expand common transliteration variants ('aadhar' <-> 'aadhaar')
+        if low == "aadhar" and "aadhaar" not in seen:
+            seen.add("aadhaar")
+            keywords.append("aadhaar")
+        elif low == "aadhaar" and "aadhar" not in seen:
+            seen.add("aadhar")
+            keywords.append("aadhar")
+    return keywords[:12]
 
 
 async def tool_search_vault(
@@ -128,7 +217,7 @@ async def tool_search_vault(
     top_k: int = 5,
 ) -> List[Dict[str, Any]]:
     """
-    Tool 2: Hybrid vector & keyword search with optional document name/category filter.
+    Tool 2: Hybrid pgvector + SQL ILIKE keyword search + leading target-doc chunk coverage.
     """
     query_clean = query.strip()
     if not query_clean:
@@ -136,28 +225,27 @@ async def tool_search_vault(
 
     target_file_ids: Optional[List[uuid.UUID]] = None
     if doc_name_filter:
-        clean_flt = doc_name_filter.strip().lower()
-        stmt = select(FileDocument.id).where(
-            FileDocument.user_id == user_id,
-            FileDocument.scan_status == "indexed",
-        )
-        res = await db.execute(stmt)
-        all_docs = res.scalars().all()
-        # Filter files by name or category match
+        clean_flt = re.sub(r"\s*\([^)]*\)\s*$", "", doc_name_filter.strip()).strip().lower()
+        if not clean_flt:
+            clean_flt = doc_name_filter.strip().lower()
         stmt2 = select(FileDocument.id).where(
             FileDocument.user_id == user_id,
             FileDocument.scan_status == "indexed",
-            (FileDocument.filename.ilike(f"%{clean_flt}%") | FileDocument.category.ilike(f"%{clean_flt}%")),
+            or_(
+                FileDocument.filename.ilike(f"%{clean_flt}%"),
+                FileDocument.original_filename.ilike(f"%{clean_flt}%"),
+                FileDocument.document_type.ilike(f"%{clean_flt}%"),
+                FileDocument.category.ilike(f"%{clean_flt}%"),
+            ),
         )
         res2 = await db.execute(stmt2)
-        matched_ids = res2.scalars().all()
+        matched_ids = list(res2.scalars().all())
         if matched_ids:
             target_file_ids = matched_ids
 
     # 384-dim semantic query embedding
     q_vec = _embed_chunk_text(query_clean, settings.VECTOR_DIMENSION)
-
-    results = await vector_service.search_similar(
+    vector_results = await vector_service.search_similar(
         db=db,
         user_id=user_id,
         query_embedding=q_vec,
@@ -165,13 +253,81 @@ async def tool_search_vault(
         file_ids=target_file_ids,
     )
 
+    candidate_map: Dict[str, Dict[str, Any]] = {c["id"]: dict(c) for c in vector_results}
+
+    # Include leading chunks (chunk_index ASC) of explicitly filtered files so header/page-1 facts aren't missed
+    if target_file_ids:
+        lead_stmt = (
+            select(DocumentChunk)
+            .where(
+                DocumentChunk.user_id == user_id,
+                DocumentChunk.file_id.in_(target_file_ids),
+            )
+            .order_by(DocumentChunk.chunk_index.asc())
+            .limit(max(4, top_k))
+        )
+        lead_res = await db.execute(lead_stmt)
+        for c in lead_res.scalars().all():
+            cid = str(c.id)
+            if cid not in candidate_map:
+                candidate_map[cid] = {
+                    "id": cid,
+                    "file_id": str(c.file_id),
+                    "chunk_index": c.chunk_index,
+                    "page_number": c.page_number,
+                    "content": c.content,
+                    "metadata": c.metadata_json or {},
+                    "similarity": 0.88,
+                }
+
+    # Hybrid keyword SQL ILIKE fallback (rescues exact IDs/names/dates missed by bag-of-words hash embeddings)
+    kw_tokens = extract_search_keywords(query_clean)
+    if kw_tokens:
+        kw_filters = [DocumentChunk.content.ilike(f"%{kw}%") for kw in kw_tokens[:8]]
+        kw_filters.extend(FileDocument.original_filename.ilike(f"%{kw}%") for kw in kw_tokens[:6])
+        kw_stmt = (
+            select(DocumentChunk)
+            .join(FileDocument, FileDocument.id == DocumentChunk.file_id)
+            .where(
+                DocumentChunk.user_id == user_id,
+                FileDocument.scan_status == "indexed",
+                or_(*kw_filters),
+            )
+            .order_by(DocumentChunk.chunk_index.asc())
+            .limit(12)
+        )
+        if target_file_ids:
+            kw_stmt = kw_stmt.where(DocumentChunk.file_id.in_(target_file_ids))
+        kw_res = await db.execute(kw_stmt)
+        for c in kw_res.scalars().all():
+            cid = str(c.id)
+            txt_low = (c.content or "").lower()
+            hits = sum(1 for kw in kw_tokens if kw.lower() in txt_low)
+            kw_score = min(0.96, 0.72 + 0.06 * hits)
+            if cid not in candidate_map or kw_score > float(candidate_map[cid].get("similarity", 0.0)):
+                candidate_map[cid] = {
+                    "id": cid,
+                    "file_id": str(c.file_id),
+                    "chunk_index": c.chunk_index,
+                    "page_number": c.page_number,
+                    "content": c.content,
+                    "metadata": c.metadata_json or {},
+                    "similarity": kw_score,
+                }
+
+    results = sorted(
+        candidate_map.values(),
+        key=lambda x: (float(x.get("similarity", 0.0)), -int(x.get("chunk_index", 0))),
+        reverse=True,
+    )[:top_k]
+
     # Fetch filenames for chunks
     fids = [uuid.UUID(c["file_id"]) for c in results if c.get("file_id")]
     file_map: Dict[str, str] = {}
     if fids:
-        f_stmt = select(FileDocument.id, FileDocument.filename).where(FileDocument.id.in_(fids))
+        f_stmt = select(FileDocument.id, FileDocument.original_filename, FileDocument.filename).where(FileDocument.id.in_(fids))
         f_res = await db.execute(f_stmt)
-        file_map = {str(fid): fname for fid, fname in f_res.all()}
+        file_map = {str(fid): (orig_fn or fname) for fid, orig_fn, fname in f_res.all()}
 
     annotated: List[Dict[str, Any]] = []
     for c in results:

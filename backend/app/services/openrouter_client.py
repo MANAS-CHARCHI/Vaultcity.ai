@@ -42,8 +42,20 @@ class OpenRouterClient:
         self.base_url = (settings.OPENROUTER_BASE_URL or "https://openrouter.ai/api/v1").rstrip("/")
 
     @property
-    def is_configured(self) -> bool:
+    def is_openrouter_configured(self) -> bool:
         return bool(settings.OPENROUTER_API_KEY and settings.OPENROUTER_API_KEY.strip())
+
+    @property
+    def use_bedrock(self) -> bool:
+        provider = (getattr(settings, "LLM_PROVIDER", "auto") or "auto").lower().strip()
+        if provider == "openrouter":
+            return False
+        from app.services.bedrock_client import bedrock_client
+        return bedrock_client.is_configured
+
+    @property
+    def is_configured(self) -> bool:
+        return self.use_bedrock or self.is_openrouter_configured
 
     async def call_chat(
         self,
@@ -59,14 +71,29 @@ class OpenRouterClient:
         allow_free_tier: bool = True,
     ) -> Tuple[str, Dict[str, Any]]:
         """
-        Invoke Qwen or other chat models via OpenRouter with cascading free-tier fallback.
-        1. Tries OpenRouter Free Frontier models first ($0.00 cost) if allow_free_tier=True.
-        2. Seamlessly cascades to paid Qwen 2.5 72B on rate limit (HTTP 429) or overload.
+        Unified AI chat gateway:
+        1. If Amazon Bedrock (`AWS_BEARER_TOKEN_BEDROCK`) is active, routes strictly through Bedrock Qwen models.
+        2. Else uses OpenRouter (Free Tier cascade -> Qwen 2.5 fallback).
         3. Returns (reply_text, token_info_dict).
         """
-        if not self.is_configured:
+        if self.use_bedrock:
+            from app.services.bedrock_client import bedrock_client
+            reply_text, token_info = await bedrock_client.call_chat(
+                messages=messages,
+                model=model,
+                system_prompt=system_prompt,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                user_id=user_id,
+                call_type=call_type,
+                timeout_sec=max(timeout_sec, 45.0),
+            )
+            if reply_text or not self.is_openrouter_configured:
+                return reply_text, token_info
+
+        if not self.is_openrouter_configured:
             fallback_model = model or settings.OPENROUTER_DEFAULT_MODEL or "qwen/qwen-2.5-72b-instruct"
-            logger.info("OPENROUTER_API_KEY not set; using local fallback for %s.", call_type)
+            logger.info("No external LLM API key configured; using local fallback for %s.", call_type)
             return "", {"status": "no_api_key", "total_tokens": 0, "model": fallback_model}
 
         # Build candidate models cascade
@@ -189,9 +216,24 @@ class OpenRouterClient:
             return {"choice": default_choice, "confidence": 1.0, "engine": "default"}
 
         # ---------------------------------------------------------------------
-        # 1. If OpenRouter Key is configured: Call Jev via OpenRouter
+        # 1. If Bedrock is configured: Route Decision via Qwen 3 on Bedrock
         # ---------------------------------------------------------------------
-        if self.is_configured:
+        if self.use_bedrock:
+            from app.services.bedrock_client import bedrock_client
+            bedrock_res = await bedrock_client.call_decision(
+                instruction=instruction,
+                context=context,
+                choices=choices,
+                default_choice=default_choice,
+                user_id=user_id,
+            )
+            if bedrock_res:
+                return bedrock_res
+
+        # ---------------------------------------------------------------------
+        # 2. If OpenRouter Key is configured: Call Jev via OpenRouter
+        # ---------------------------------------------------------------------
+        if self.is_openrouter_configured:
             jev_model = settings.OPENROUTER_JEV_MODEL or "typesafe/jev"
             prompt = (
                 f"INSTRUCTION: {instruction}\n"
@@ -233,6 +275,11 @@ class OpenRouterClient:
         query = str(context.get("query", "")).lower().strip()
         memory_sections = context.get("known_memory_sections") or []
         profile_text = str(context.get("user_memory_profile", "")).lower()
+
+        # Direct Memory Write Directive Check
+        if "save_memory_directive" in choices:
+            if re.search(r"^\s*(?:please\s+)?(?:remember|save|note|store)\s+(?:that\s+)?", query):
+                return {"choice": "save_memory_directive", "confidence": 0.96, "engine": "local_heuristic"}
 
         # Memory Cache Check: Verify if fact is actually recorded in user_memory.md
         if "read_memory_cache" in choices:

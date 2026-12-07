@@ -1,5 +1,0 @@
-.aws-sam/
-__pycache__/
-*.pyc
-.pytest_cache/
-models_cache/

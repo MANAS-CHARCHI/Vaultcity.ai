@@ -259,7 +259,11 @@ async def _try_qwen_text_summary(
             "_engine": "local-heuristic",
         }
 
-    model = settings.OPENROUTER_FAST_MODEL or "qwen/qwen-2.5-7b-instruct"
+    model = (
+        settings.BEDROCK_DEFAULT_MODEL
+        if openrouter_client.use_bedrock
+        else (settings.OPENROUTER_DEFAULT_MODEL or "qwen/qwen-2.5-7b-instruct")
+    )
     prompt = f"""You are an intelligent document analyzer and OCR evaluator for a secure personal document vault.
 Analyze the following text extracted from '{filename}'.
 
@@ -342,6 +346,35 @@ async def _try_cloudflare_workers_vision(
     return None
 
 
+async def _try_bedrock_qwen_vision(
+    jpeg_bytes: bytes, filename: str, user_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """
+    Image-Only Vision Analysis via Amazon Bedrock Qwen 3 VL (`qwen.qwen3-vl-235b-a22b`).
+    Never calls Claude; strictly uses Qwen VL on Bedrock.
+    """
+    from app.services.bedrock_client import bedrock_client
+
+    if not bedrock_client.is_configured:
+        return None
+
+    try:
+        raw_desc, token_info = await bedrock_client.call_vision(
+            image_bytes=jpeg_bytes,
+            image_format="jpeg",
+            prompt=VISION_JSON_PROMPT,
+            user_id=user_id,
+        )
+        if raw_desc and token_info.get("status") == "success":
+            parsed = _extract_json_block(raw_desc)
+            if parsed and (parsed.get("summary") or parsed.get("visible_text")):
+                parsed["_engine"] = f"bedrock:{token_info.get('model', 'qwen.qwen3-vl-235b-a22b')}"
+                return parsed
+    except Exception as exc:
+        logger.warning("Bedrock Qwen Vision call failed (%s); falling back.", exc)
+    return None
+
+
 async def _try_ollama_vision(jpeg_bytes: bytes) -> Optional[Dict[str, Any]]:
     ollama_url = (settings.OLLAMA_URL or "").strip().rstrip("/")
     if not ollama_url:
@@ -411,15 +444,18 @@ async def analyze_image(
         # Fewer than 8 words or high noise -> pure photo, stamp, or unreadable scan
         needs_direct_vision = True
 
-    # 2. Image-Only Vision (Cloudflare Workers AI - Free daily neurons)
+    # 2. Image-Only Vision (Bedrock Qwen3-VL -> Cloudflare Workers AI -> Ollama fallback)
     if needs_direct_vision:
-        vision_res = await _try_cloudflare_workers_vision(jpeg_bytes, filename, user_id=user_id)
+        vision_res = await _try_bedrock_qwen_vision(jpeg_bytes, filename, user_id=user_id)
+        if not vision_res:
+            vision_res = await _try_cloudflare_workers_vision(jpeg_bytes, filename, user_id=user_id)
         if vision_res:
             vis_text = (vision_res.get("visible_text") or "").strip()
             summary = (vision_res.get("summary") or f"{orig_format} Image").strip()
             doc_type = (vision_res.get("document_type") or f"{orig_format} Document").strip()
             cat_hint = vision_res.get("category_hint")
-            engine = f"cloudflare-vision:{vision_res.get('_engine', 'workers-ai')}"
+            raw_engine = vision_res.get("_engine", "vision")
+            engine = raw_engine if raw_engine.startswith("bedrock:") else f"cloudflare-vision:{raw_engine}"
 
             # If vision extracted text, combine verbatim text + detailed summary
             if vis_text:
