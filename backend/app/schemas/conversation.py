@@ -3,8 +3,8 @@ Pydantic schemas for RAG conversations and chat messages.
 """
 import uuid
 from datetime import datetime
-from typing import Any, List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Any, Dict, List, Optional
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ChatMessageCreate(BaseModel):
@@ -30,10 +30,19 @@ class ChatMessageResponse(BaseModel):
     sender: str = Field(..., max_length=32)
     content: str
     sources: Optional[List[Any]] = None
+    matched_file: Optional[Dict[str, Any]] = None
     interactive_options: Optional[List[InteractiveOption]] = None
     strategy_used: Optional[str] = None
     tokens_used: int = 0
     created_at: datetime
+
+    @model_validator(mode="after")
+    def _populate_matched_file(self) -> "ChatMessageResponse":
+        if self.matched_file is None and self.sources:
+            first = self.sources[0]
+            if isinstance(first, dict) and first.get("id") and first.get("preview_url"):
+                self.matched_file = first
+        return self
 
 
 class ConversationCreate(BaseModel):

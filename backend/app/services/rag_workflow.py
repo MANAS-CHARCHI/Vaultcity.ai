@@ -65,8 +65,8 @@ HAIKU_SYSTEM_PROMPT = (
     "- When the user asks like 'who am I', 'what is my name', 'my resume', 'my experience', 'my father', 'my aadhaar', 'my salary', 'my train', 'my ticket' or similar questions, answer directly using the person's identity and details documented in their vault files.\n\n"
     "STRICT OUTPUT INSTRUCTIONS:\n"
     "1. IGNORE UNIMPORTANT THINGS: Ignore boilerplate headers, footers, legal disclaimers, T&Cs, corporate metadata (CIN, helplines, office addresses, Deductor PAN), and unrelated rows/fields in excerpts.\n"
-    "2. DIRECT ANSWER ONLY: In `answer`, output ONLY the exact requested value/fact in backticks like `value` (e.g. `CGGPC3460G`, `4321 8765 2109`, `₹37,240`). Zero intro/outro text, no 'Based on...', no 'Your ... is', no repeating the question, and NEVER dump unrequested fields.\n"
-    "3. NOTE ONLY WHEN ESSENTIAL: Omit 'Note: ...' for normal answers. Add a single short 'Note: ...' line inside `answer` ONLY if genuinely essential to prevent confusion (e.g. clarifying family ownership or key date).\n"
+    "2. IDEAL CLEAR ANSWER STYLE: In `answer`, write ONE crisp, natural, clearly labeled answer with exact copyable value(s) in backticks (e.g. \"Your mother's name is `Lili Charchi`.\" or \"Your father's (`Bijay Kumar Charchi`) Aadhaar: `2552 6618 9714` | Your PAN: `CGGPC3460G`\"). Zero robotic filler ('Based on the document...'), never dump bare unlabelled values alone, and NEVER add a redundant `Note:` repeating what you already said.\n"
+    "3. NOTE ONLY WHEN GENUINELY NEEDED: Omit `Note:` completely unless clarifying an important edge case not already stated.\n"
     "4. EXACT SOURCE ATTRIBUTION: In `sources`, list ONLY the exact `Source:` filename(s) from the excerpts below where you actually got the answer (1 file if answered from 1 document; multiple files if combining facts from multiple documents). NEVER include unrelated files or other people's files!\n"
     "5. Answer using ONLY the provided document embedding excerpts. If not present for the asked person, return strictly:\n"
     "   {{\"answer\": \"Not found\", \"sources\": []}}\n"
@@ -78,11 +78,12 @@ HAIKU_USER_TEMPLATE = (
     "Today's Real-Time Date: {current_date_str}\n"
     "Authenticated User: {user_display_name}\n"
     "Known Family & Profile Context:\n{family_context}\n"
+    "Recent Conversation:\n{chat_history}\n"
     "Targeted Vault Document(s): {target_docs}\n"
     "AI Question Analysis: {explanation}\n"
     "User Query: {query}\n\n"
     "Verified Document Embedding Excerpts:\n{context}\n\n"
-    "Ignore unimportant boilerplate/side details. Return compact single-line JSON with `answer` (exact requested value(s) in backticks, or 'Not found') and `sources` (ONLY the exact excerpt Source filename(s) used)."
+    "Ignore unimportant boilerplate/side details. Return compact single-line JSON with `answer` (clear, natural labeled answer with key value(s) in backticks, or 'Not found') and `sources` (ONLY the exact excerpt Source filename(s) used)."
 )
 
 
@@ -90,6 +91,7 @@ class RAGState(TypedDict, total=False):
     query: str
     user_id: str
     db: AsyncSession
+    chat_history: List[Dict[str, str]]
     user_info: Dict[str, Any]
     realtime_context: Dict[str, Any]
     vault_doc_catalog: List[Dict[str, Any]]
@@ -577,6 +579,13 @@ async def generate_haiku_answer_node(state: RAGState) -> Dict[str, Any]:
     except Exception:
         pass
 
+    chat_hist_list = state.get("chat_history") or []
+    chat_hist_str = "\n".join(
+        f"- {m.get('sender', 'user')}: {(m.get('content') or '')[:160]}"
+        for m in chat_hist_list[-4:]
+        if (m.get("content") or "").strip()
+    ) or "(None)"
+
     system_prompt = HAIKU_SYSTEM_PROMPT.format(
         user_display_name=username,
         user_email=email,
@@ -587,6 +596,7 @@ async def generate_haiku_answer_node(state: RAGState) -> Dict[str, Any]:
         current_date_str=full_date_str,
         user_display_name=username,
         family_context=family_context,
+        chat_history=chat_hist_str,
         target_docs=target_docs_str,
         explanation=explanation_summary,
         query=query,
@@ -642,14 +652,15 @@ async def generate_haiku_answer_node(state: RAGState) -> Dict[str, Any]:
         return resolved
 
     final_sources: List[str] = []
+    llm_status = str(token_info.get("status") or "").lower()
     if not reply_text or not reply_text.strip():
-        if context_text and "(No relevant document passages found)" not in context_text:
-            first_passage = context_text.split("\n\n")[0].strip()
-            final_reply = f"Here is the relevant information found in your vault:\n\n{first_passage}"
-            final_sources = allowed_sources[:1]
+        if "http_401" in llm_status or "http_403" in llm_status:
+            final_reply = "AI service authentication failed (Bedrock API key invalid or expired). Please update `AWS_BEARER_TOKEN_BEDROCK`."
+        elif llm_status.startswith("http_") or llm_status.startswith("error"):
+            final_reply = "AI service is temporarily unavailable. Please try again in a moment."
         else:
             final_reply = "Not found"
-            final_sources = []
+        final_sources = []
     else:
         raw_s = reply_text.strip()
         clean_json = re.sub(r"```json|```", "", raw_s, flags=re.IGNORECASE).strip()
@@ -671,7 +682,7 @@ async def generate_haiku_answer_node(state: RAGState) -> Dict[str, Any]:
             final_reply = "Not found"
             final_sources = []
         elif not final_sources:
-            # Deterministic backup: match backtick entities from final_reply against chunk content
+            # Deterministic backup: match backtick entities from final_reply against chunk content (only cite chunks that actually contain them)
             entities = [e.strip() for e in re.findall(r"`([^`]+)`", final_reply) if len(e.strip()) >= 3]
             if entities:
                 for c in retrieved_chunks:
@@ -679,8 +690,6 @@ async def generate_haiku_answer_node(state: RAGState) -> Dict[str, Any]:
                     fn = c.get("filename")
                     if fn and fn not in final_sources and any(e.lower() in c_txt for e in entities):
                         final_sources.append(fn)
-            if not final_sources:
-                final_sources = allowed_sources[:1]
 
     return {
         "reply": final_reply,
@@ -744,6 +753,7 @@ async def run_assistant_rag(
     user_id: str,
     db: AsyncSession,
     ai_expansion: Optional[Dict[str, Any]] = None,
+    chat_history: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """
     Execute the LangGraph RAG workflow strictly against document embeddings using Claude Haiku.
@@ -770,6 +780,7 @@ async def run_assistant_rag(
         "query": query,
         "user_id": str(user_id),
         "db": db,
+        "chat_history": chat_history or [],
     }
     if ai_expansion:
         initial_state["ai_explanation"] = ai_expansion

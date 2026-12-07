@@ -48,8 +48,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       return new File([blob], filename, {
         type: blob.type || (isPdf ? 'application/pdf' : 'image/jpeg'),
       });
-    } catch (err) {
-      console.warn('Could not prepare file for direct sharing:', err);
+    } catch {
       return null;
     }
   };
@@ -165,8 +164,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       } else {
         await handleCopyDetails();
       }
-    } catch (err) {
-      console.warn('Image clipboard write error, copying summary text instead:', err);
+    } catch {
       await handleCopyDetails();
     }
   };

@@ -37,8 +37,8 @@ if (
           }
         });
       })
-      .catch((error) => {
-        console.warn('[PWA] Service Worker registration failed:', error);
+      .catch(() => {
+        // Silent failure if SW registration is blocked in restricted contexts
       });
   });
 }

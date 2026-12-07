@@ -103,7 +103,7 @@ class Settings(BaseSettings):
     SMTP_USE_SSL: bool = False
     SMTP_VERIFY_SSL: bool = True  # Keep True in production; set False only for local dev behind antivirus TLS proxies
     SMTP_CA_BUNDLE: Optional[str] = None  # Optional path to custom PEM CA certificate bundle
-    FRONTEND_URL: str = "http://localhost:3000"
+    FRONTEND_URL: str = "https://vaultcity.manascharchi.space"
 
     # Email Verification OTP Settings
     OTP_EXPIRE_MINUTES: int = 10
@@ -115,10 +115,7 @@ class Settings(BaseSettings):
     
     # CORS
     ALLOWED_ORIGINS: List[str] = [
-        "http://localhost",
-        "http://localhost:3000",
-        "http://localhost:80",
-        "http://127.0.0.1:3000",
+        "https://vaultcity.manascharchi.space"
     ]
 
     model_config = SettingsConfigDict(

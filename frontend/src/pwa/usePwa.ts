@@ -82,8 +82,7 @@ export function usePwa() {
         return true;
       }
       return false;
-    } catch (err) {
-      console.warn('[PWA] Prompt error:', err);
+    } catch {
       return false;
     }
   }, [deferredPrompt]);

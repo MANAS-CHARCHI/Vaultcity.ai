@@ -77,14 +77,12 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
               setIsVerified(false);
               if (onExpire) onExpire();
             },
-            'error-callback': (err: any) => {
-              console.warn('Cloudflare Turnstile error:', err);
+            'error-callback': () => {
               setHasError(true);
             },
           });
           widgetIdRef.current = widgetId;
-        } catch (e) {
-          console.warn('Turnstile render exception:', e);
+        } catch {
           setHasError(true);
         }
       } else if (attempts >= maxAttempts) {

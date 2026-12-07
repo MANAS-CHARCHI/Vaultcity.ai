@@ -70,7 +70,7 @@ INSTRUCTIONS:
   {{"thought": "reasoning summary", "final_answer": "Short direct answer with specific entity in backticks like `value`.", "sources": ["matching_doc.pdf"]}}
 
 - IGNORE NOISE: Document excerpts often contain boilerplate, T&Cs, headers/footers, corporate GST/CIN numbers, office addresses, helplines, deductions, and unrelated rows. Completely ignore all unimportant details.
-- DIRECT ANSWER ONLY: Put ONLY the direct answer in `final_answer` with exact requested value(s) in backticks (like `value`). Zero conversational filler, no "Based on your documents...", no repeating the question, and NEVER dump unrequested fields. Add a single short `Note: ...` line ONLY if essential for disambiguation.
+- IDEAL DIRECT ANSWER STYLE: Put a clean, natural, labeled 1-line answer in `final_answer` with exact copyable value(s) in backticks (e.g. "Your father's (`Bijay Kumar Charchi`) Aadhaar number is `2552 6618 9714`." or "Father's (`Bijay Kumar Charchi`) Aadhaar: `2552 6618 9714` | Your PAN: `CGGPC3460G`"). Zero conversational filler ("Based on your documents..."), never output bare unlabelled values alone, and NEVER repeat the same fact in a `Note:`.
 - SOURCE ACCURACY: In `sources`, list ONLY the exact `[File: ...]` filename(s) from your tool observations where the answer was actually extracted (1 file if 1 doc supplied the answer, or all files used if combining multiple documents). NEVER include unrelated files!
 - IF NOT FOUND: If the requested answer is not found after searching, set `final_answer` strictly to `"Not found"` and `"sources": []`.
 """
@@ -85,6 +85,7 @@ async def _run_investigator_loop(
     memory_content: str = "",
     vault_files: Optional[List[str]] = None,
     ai_expansion: Optional[Dict[str, Any]] = None,
+    chat_history: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """
     Agent 2 (The Investigator): ReAct tool-calling loop (max 4 turns).
@@ -110,12 +111,17 @@ async def _run_investigator_loop(
     exp_q = (ai_expansion or {}).get("explanation") or query
     exp_docs = (ai_expansion or {}).get("target_documents") or []
     docs_hint = f"\nAI Suggested Target Documents: {', '.join(exp_docs)}" if exp_docs else ""
+    hist_hint = ""
+    if chat_history:
+        hist_lines = [f"- {m.get('sender')}: {(m.get('content') or '')[:160]}" for m in chat_history[-4:] if (m.get("content") or "").strip()]
+        if hist_lines:
+            hist_hint = "\nRecent Conversation:\n" + "\n".join(hist_lines)
 
     history.append({
         "role": "user",
         "content": (
             f"Original User Query: {query}\n"
-            f"Clarified / Expanded Intent: {exp_q}{docs_hint}\n"
+            f"Clarified / Expanded Intent: {exp_q}{docs_hint}{hist_hint}\n"
             "Solve this step-by-step using tools if needed. Return JSON."
         )
     })
@@ -240,7 +246,13 @@ async def _run_investigator_loop(
 
     # Fallback to standard RAG if investigator reached max turns without decision
     logger.info("Investigator loop fallback to standard RAG for query: %s", query)
-    fallback_res = await run_assistant_rag(query=query, user_id=uid_str, db=db, ai_expansion=ai_expansion)
+    fallback_res = await run_assistant_rag(
+        query=query,
+        user_id=uid_str,
+        db=db,
+        ai_expansion=ai_expansion,
+        chat_history=chat_history,
+    )
     fallback_res["tokens_used"] = total_tokens + fallback_res.get("tokens_used", 0)
     fallback_res["strategy_used"] = "investigator_fallback_rag"
     return fallback_res
@@ -250,6 +262,7 @@ async def run_smart_agentic_rag(
     query: str,
     user_id: str,
     db: AsyncSession,
+    chat_history: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """
     Main Entrypoint: Lean 2-Agent Agentic RAG Pipeline.
@@ -299,6 +312,7 @@ async def run_smart_agentic_rag(
             owner_name=user_info.get("username"),
             today_date=realtime_context.get("iso_date"),
             user_id=str(user_id),
+            chat_history=chat_history,
         )
         if ai_route:
             route_choice = ai_route.get("choice", "single_shot_rag")
@@ -352,11 +366,17 @@ async def run_smart_agentic_rag(
     # Lane B: Casual Chat / Greetings
     # -------------------------------------------------------------------------
     if route_choice == "casual_chat":
+        chat_msgs = [
+            {"role": ("assistant" if m.get("sender") == "assistant" else "user"), "content": m.get("content", "")}
+            for m in (chat_history or [])[-4:]
+            if (m.get("content") or "").strip()
+        ]
+        chat_msgs.append({"role": "user", "content": query})
         reply_text, tok_info = await openrouter_client.call_chat(
-            messages=[{"role": "user", "content": query}],
+            messages=chat_msgs,
             system_prompt=(
-                f"You are Vault City AI, a friendly personal document vault assistant for {user_info.get('username', 'User')}. "
-                "Respond briefly and helpfully in 1-2 sentences."
+                f"You are Vault City AI, a helpful personal document vault assistant for {user_info.get('username', 'User')}. "
+                "Respond naturally and concisely in 1-2 sentences."
             ),
             user_id=str(user_id),
             model=settings.BEDROCK_DEFAULT_MODEL if openrouter_client.use_bedrock else settings.OPENROUTER_DEFAULT_MODEL,
@@ -384,10 +404,10 @@ async def run_smart_agentic_rag(
             "- Section 1 / 3 / 4 are the Account Owner's own facts. Section 2 ('Family & Dependents') belongs to OTHER family members.\n"
             "- If the user asks for 'my' own ID/detail (e.g. 'my aadhaar', 'my pan', 'my dob') and it is NOT in Section 1/3/4 (even if Father/Mother have one in Section 2!), reply with EXACTLY: MISSING_FROM_MEMORY\n"
             "- CRITICAL: If the exact requested value for the exact person asked is NOT explicitly present, reply with EXACTLY one token: MISSING_FROM_MEMORY\n"
-            "DIRECT ANSWER & NOISE FILTERING RULES:\n"
+            "DIRECT ANSWER & IDEAL RESPONSE STYLE:\n"
             "- Do NOT write 'not available', 'not mentioned', or apologies—only output MISSING_FROM_MEMORY if absent.\n"
             "- Ignore unrelated profile lines, timestamps, and provenance tags (`*(Verified from ...)*`).\n"
-            "- Output ONLY the direct answer with exact requested value(s) in backticks (e.g. `CGGPC3460G`). Zero intro text, zero filler, no unrequested fields.\n\n"
+            "- Answer in one crisp, natural, clearly labeled sentence/line with exact copyable value(s) in backticks (e.g. \"Your PAN number is `CGGPC3460G`.\" or \"Your father's (`Bijay Kumar Charchi`) Aadhaar number is `2552 6618 9714`.\"). Zero fluff or unrequested fields.\n\n"
             f"Personal Memory Profile:\n\"\"\"\n{memory_content[:3500]}\n\"\"\"\n\n"
             f"User Question: {query}\n"
             f"Clarified Question: {(ai_expansion or {}).get('explanation') or query}"
@@ -454,6 +474,7 @@ async def run_smart_agentic_rag(
             memory_content=memory_content,
             vault_files=vault_files,
             ai_expansion=ai_expansion,
+            chat_history=chat_history,
         )
         inv_res["tokens_used"] = router_tokens + int(inv_res.get("tokens_used", 0))
         return inv_res
@@ -466,6 +487,7 @@ async def run_smart_agentic_rag(
         user_id=str(user_id),
         db=db,
         ai_expansion=ai_expansion,
+        chat_history=chat_history,
     )
     rag_result["interactive_options"] = []
     rag_result["tokens_used"] = router_tokens + int(rag_result.get("tokens_used", 0))

@@ -67,9 +67,15 @@ jobs:
 
           mkdir -p logs
 
-          COMPOSE="docker compose -f docker-compose.prod.yml"
+          if docker info >/dev/null 2>&1; then
+            DOCKER="docker"
+          else
+            DOCKER="sudo docker"
+          fi
+
+          COMPOSE="\$DOCKER compose -f docker-compose.prod.yml"
           if [ -f ".env.prod" ]; then
-            COMPOSE="docker compose --env-file .env.prod -f docker-compose.prod.yml"
+            COMPOSE="\$DOCKER compose --env-file .env.prod -f docker-compose.prod.yml"
           fi
 
           \$COMPOSE up -d --build --remove-orphans
@@ -78,7 +84,7 @@ jobs:
             if curl -fsS http://127.0.0.1:8000/api/v1/health >/dev/null 2>&1; then
               echo "Healthy: http://127.0.0.1:8000/api/v1/health (ready for Nginx)"
               \$COMPOSE ps
-              docker image prune -f >/dev/null 2>&1 || true
+              \$DOCKER image prune -f >/dev/null 2>&1 || true
               exit 0
             fi
             sleep 2

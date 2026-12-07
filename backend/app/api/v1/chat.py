@@ -16,18 +16,17 @@ import logging
 from typing import Any, Dict, List, Optional
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_user
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.redis import delete_cache, make_user_tokens_cache_key
 from app.models.conversation import ChatMessageModel, Conversation
 from app.models.user import User
 from app.schemas.conversation import ChatMessageCreate, ChatMessageResponse, ConversationResponse
-from app.services.rag_workflow import run_assistant_rag
+from app.services.vector_file_search import search_best_matching_vault_file
 
 logger = logging.getLogger("vaultcity.chat")
 
@@ -37,14 +36,12 @@ router = APIRouter(prefix="/chat", tags=["Chat & Vault Assistant"])
 @router.post("/message", response_model=ChatMessageResponse)
 async def send_chat_message(
     payload: ChatMessageCreate,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Send a message to the Vault Assistant.
-    Retrieves semantic document context from pgvector, call LLM,
-    logs every detail to claude_chat.log and updates the dedicated token metrics database.
+    Search user's indexed vault files via pgvector + metadata similarity (> 80%)
+    and return only the single most similar file (or 'No result found').
     """
     query_text = (payload.content or "").strip()
     if not query_text:
@@ -81,9 +78,8 @@ async def send_chat_message(
         db.add(conv)
         await db.flush()
 
-    # 2. Execute Smart Agentic RAG (Fast Profile Cache -> Single-Shot RAG -> Investigator ReAct Loop)
-    from app.services.agentic_rag import run_smart_agentic_rag
-    rag_result = await run_smart_agentic_rag(
+    # 2. Vector-only file search across user's indexed vault files (strictly top-1 with similarity > 80%)
+    rag_result = await search_best_matching_vault_file(
         query=query_text,
         user_id=str(current_user.id),
         db=db,
@@ -91,7 +87,8 @@ async def send_chat_message(
 
     reply_text = rag_result["reply"]
     sources = rag_result.get("sources", [])
-    tokens_used = rag_result.get("tokens_used", 0)
+    matched_file = rag_result.get("matched_file")
+    tokens_used = int(rag_result.get("tokens_used", 0))
     interactive_opts = rag_result.get("interactive_options") or []
     strategy_used = rag_result.get("strategy_used")
 
@@ -116,7 +113,7 @@ async def send_chat_message(
         conversation_id=conv.id,
         sender="assistant",
         content=reply_text,
-        sources=sources[:10],
+        sources=sources[:1],
         tokens_used=tokens_used,
         created_at=now,
     )
@@ -125,28 +122,13 @@ async def send_chat_message(
     conv.updated_at = now
     await db.commit()
 
-    # Invalidate cached user AI token metrics so settings reflects fresh usage immediately
-    await delete_cache(make_user_tokens_cache_key(str(current_user.id)))
-
-    # Asynchronous Post-Chat Knowledge Distillation into user_memory.md (0 user wait time)
-    # Only distill when RAG / Agent answered with real info (not from memory cache, casual chat, or Not found)
-    reply_low = (reply_text or "").strip().lower()
-    if strategy_used not in ("memory_cache_ai", "casual_chat", "memory_direct_update") and reply_low not in ("not found", "no data found"):
-        from app.services.memory_service import memory_service
-        background_tasks.add_task(
-            memory_service.distill_and_update_memory,
-            user_id=str(current_user.id),
-            query=query_text,
-            reply=reply_text,
-            owner_name=current_user.username,
-        )
-
     return ChatMessageResponse(
         id=asst_msg_id,
         conversation_id=conv.id,
         sender="assistant",
         content=reply_text,
-        sources=sources[:10],
+        sources=sources[:1],
+        matched_file=matched_file,
         interactive_options=interactive_opts,
         strategy_used=strategy_used,
         tokens_used=tokens_used,

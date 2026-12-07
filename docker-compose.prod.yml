@@ -36,14 +36,11 @@ services:
     image: redis:7-alpine
     container_name: vault_prod_redis
     restart: unless-stopped
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-    command: >
-      sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"; else exec redis-server --appendonly yes; fi'
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-vault_redis_pass}
     volumes:
       - redis_prod_data:/data
     healthcheck:
-      test: [ "CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG; else redis-cli ping | grep -q PONG; fi" ]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${REDIS_PASSWORD:-vault_redis_pass} redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -81,7 +78,7 @@ services:
 
       # Datastores
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vault_user}:${POSTGRES_PASSWORD:-vault_secure_password}@db:5432/${POSTGRES_DB:-vault_db}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://default:${REDIS_PASSWORD:-vault_redis_pass}@redis:6379/0}
       VECTOR_DIMENSION: ${VECTOR_DIMENSION:-384}
 
       # Object Storage & Antivirus (set MINIO_ENDPOINT_URL empty for AWS S3)

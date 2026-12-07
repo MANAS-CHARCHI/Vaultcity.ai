@@ -6,15 +6,21 @@ cd "$(dirname "$0")"
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "[1/3] Installing Docker Engine & Compose plugin..."
-  curl -fsSL https://get.docker.com | sh
+  curl -fsSL https://get.docker.com | sudo sh
   sudo usermod -aG docker "${USER}" || true
+fi
+
+if docker info >/dev/null 2>&1; then
+  DOCKER="docker"
+else
+  DOCKER="sudo docker"
 fi
 
 mkdir -p logs
 
-COMPOSE="docker compose -f docker-compose.prod.yml"
+COMPOSE="$DOCKER compose -f docker-compose.prod.yml"
 if [ -f ".env.prod" ]; then
-  COMPOSE="docker compose --env-file .env.prod -f docker-compose.prod.yml"
+  COMPOSE="$DOCKER compose --env-file .env.prod -f docker-compose.prod.yml"
 else
   echo "Notice: .env.prod not found; using environment / compose defaults."
 fi

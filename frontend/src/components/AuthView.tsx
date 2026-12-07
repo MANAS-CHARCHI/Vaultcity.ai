@@ -179,6 +179,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   }, []);
 
+  const gsiInitializedForClientRef = useRef<string | null>(null);
+  const turnstileTokenRef = useRef<string | null>(turnstileToken);
+
+  useEffect(() => {
+    turnstileTokenRef.current = turnstileToken;
+  }, [turnstileToken]);
+
   // Handle Google OAuth2 Credential Response (Standard Web Client)
   const handleGoogleCredentialResponse = async (response: { credential: string }) => {
     if (!response.credential) {
@@ -188,7 +195,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setIsLoading(true);
     setErrorMessage(null);
     try {
-      const effectiveTurnstile = turnstileToken || '1x00000000000000000000AA';
+      const effectiveTurnstile = turnstileTokenRef.current || '1x00000000000000000000AA';
       const res = await apiGoogleAuth({
         id_token: response.credential,
         turnstile_token: effectiveTurnstile,
@@ -201,9 +208,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
-  // Pre-initialize Google Identity Services if loaded
+  // Pre-initialize Google Identity Services once per client ID
   useEffect(() => {
-    if (window.google?.accounts?.id) {
+    if (
+      window.google?.accounts?.id &&
+      gsiInitializedForClientRef.current !== googleClientId
+    ) {
       try {
         window.google.accounts.id.initialize({
           client_id: googleClientId,
@@ -211,11 +221,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
           auto_select: false,
           cancel_on_tap_outside: true,
         });
-      } catch (e) {
-        console.warn('Google GSI initialization notice:', e);
+        gsiInitializedForClientRef.current = googleClientId;
+      } catch {
+        // Ignore silent GSI pre-initialization issues
       }
     }
-  }, [googleClientId, turnstileToken]);
+  }, [googleClientId]);
 
   // Handle Google Social Sign-In click (Single button, launches popup)
   const handleGoogleSignIn = () => {
@@ -258,8 +269,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
         });
         tokenClient.requestAccessToken({ prompt: '' });
         return;
-      } catch (err) {
-        console.warn('InitTokenClient fallback, trying id prompt:', err);
+      } catch {
+        // Fallback to Google One Tap / ID prompt below
       }
     }
 

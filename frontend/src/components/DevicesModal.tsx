@@ -41,8 +41,7 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({
     try {
       const data = await apiGetSessions();
       setSessions(data);
-    } catch (err: any) {
-      console.warn("Failed to fetch sessions:", err);
+    } catch {
       setError("Unable to load active sessions.");
     } finally {
       setLoading(false);

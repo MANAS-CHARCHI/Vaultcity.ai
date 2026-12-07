@@ -115,12 +115,28 @@ export interface InteractiveOption {
   prompt_payload?: string;
 }
 
+export interface MatchedChatFile {
+  id: string;
+  filename: string;
+  original_filename?: string;
+  mime_type: string;
+  category?: string;
+  document_type?: string | null;
+  file_size?: number;
+  page_count?: number;
+  preview_url: string;
+  download_url?: string;
+  similarity: number;
+  matched_page?: number;
+}
+
 export interface ChatMessage {
   id: string;
   sender: 'user' | 'assistant';
   text: string;
   timestamp: string;
-  sources?: string[];
+  sources?: any[];
+  matchedFile?: MatchedChatFile | null;
   interactiveOptions?: InteractiveOption[];
   strategyUsed?: string;
   tokensUsed?: number;

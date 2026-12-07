@@ -133,8 +133,8 @@ export function triggerForcedLogout(reason = 'Authentication required'): void {
   logoutListeners.forEach((listener) => {
     try {
       listener(reason);
-    } catch (e) {
-      console.error('Logout listener error:', e);
+    } catch {
+      // Ignore listener cleanup errors
     }
   });
 
@@ -192,8 +192,7 @@ export async function apiRefreshToken(): Promise<boolean> {
       }
 
       return true;
-    } catch (err) {
-      console.warn('Silent refresh network glitch (will retry):', err);
+    } catch {
       // Do NOT log out on network hiccup — preserve user session and cookies
       return false;
     } finally {
@@ -299,8 +298,7 @@ export async function verifyAuthSession(): Promise<UserProfile | null> {
 
     setAuthSession(undefined, user);
     return user;
-  } catch (e) {
-    console.warn('verifyAuthSession network error:', e);
+  } catch {
     // If completely offline or network glitch, fall back to cached user profile
     return getStoredUser();
   }
@@ -622,8 +620,8 @@ export async function apiLogout(): Promise<void> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
-  } catch (err) {
-    console.warn('Server logout error (clearing local session anyway):', err);
+  } catch {
+    // Clear local session even if server logout fails
   } finally {
     triggerForcedLogout('User logged out');
   }
@@ -834,12 +832,13 @@ export async function apiGetActivityLogs(
   };
 }
 
-/** Send a chat query to Vault Assistant powered by Smart Agentic RAG */
+/** Send a chat query to Vault Vector File Search (strictly >80% similarity, top-1 file only) */
 export async function apiSendChatMessage(content: string, conversationId?: string): Promise<{
   id: string;
   sender: 'assistant';
   content: string;
-  sources: string[];
+  sources: any[];
+  matched_file?: import('../types').MatchedChatFile | null;
   interactive_options?: import('../types').InteractiveOption[];
   strategy_used?: string;
   tokens_used: number;
@@ -852,9 +851,17 @@ export async function apiSendChatMessage(content: string, conversationId?: strin
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.detail || 'Assistant query failed.');
+    throw new Error(data.detail || 'Vault search query failed.');
   }
-  return res.json();
+  const data = await res.json();
+  if (data.matched_file) {
+    data.matched_file = {
+      ...data.matched_file,
+      preview_url: resolveBackendUrl(data.matched_file.preview_url) || data.matched_file.preview_url,
+      download_url: resolveBackendUrl(data.matched_file.download_url) || data.matched_file.download_url,
+    };
+  }
+  return data;
 }
 
 /** Fetch user's Claude token usage breakdown (input vs output tokens per model) */

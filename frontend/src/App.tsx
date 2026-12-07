@@ -75,14 +75,13 @@ export function App() {
     await apiLogout();
   };
 
-  // 1. Cold-Start Verification on App Mount
+  // 1. Cold-Start Verification on App Mount (only when a cached session exists)
   useEffect(() => {
+    if (!getStoredUser()) {
+      return;
+    }
     verifyAuthSession().then((user) => {
-      if (!user) {
-        if (!getStoredUser()) {
-          handleLogout();
-        }
-      } else {
+      if (user) {
         setCurrentUser(user);
       }
     });
@@ -143,8 +142,7 @@ export function App() {
     try {
       const updatedUser = await apiUpdateProfile(newName);
       setCurrentUser(updatedUser);
-    } catch (err) {
-      console.warn('Backend profile update failed, falling back to local cache:', err);
+    } catch {
       const updatedUser: UserProfile = {
         ...currentUser,
         name: newName,
@@ -265,7 +263,7 @@ const scrubInfectedLocalStorage = (): void => {
     {
       id: 'msg-1',
       sender: 'assistant',
-      text: 'Vault City ready. Upload your personal documents in the Upload tab to scan, encrypt, and index them for private semantic search.',
+      text: 'Vault City ready. Upload your documents in the Upload tab, then search here to open the matching file directly in chat.',
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -341,8 +339,8 @@ const scrubInfectedLocalStorage = (): void => {
           return incomingAlerts;
         });
       }
-    } catch (err) {
-      console.warn('Failed to load vault data:', err);
+    } catch {
+      // Ignore transient vault fetch failures
     }
   };
 
@@ -359,8 +357,7 @@ const scrubInfectedLocalStorage = (): void => {
         totalCount: data.totalCount,
         isLoadingMore: false,
       });
-    } catch (err) {
-      console.warn('Failed to load older activities from DB:', err);
+    } catch {
       setActivitiesPagination((prev) => ({ ...prev, isLoadingMore: false }));
     }
   };
@@ -509,8 +506,8 @@ const scrubInfectedLocalStorage = (): void => {
       const updated = await apiRenameFile(id, newName);
       setDocuments((prev) => prev.map((doc) => (doc.id === id ? updated : doc)));
       await refreshVaultData();
-    } catch (err) {
-      console.error('Rename failed:', err);
+    } catch {
+      // Handled gracefully without noisy console logging
     }
   };
 
@@ -521,8 +518,8 @@ const scrubInfectedLocalStorage = (): void => {
       setDocuments((prev) => prev.filter((doc) => doc.id !== id));
       if (previewDoc?.id === id) setPreviewDoc(null);
       await refreshVaultData();
-    } catch (err) {
-      console.error('Delete failed:', err);
+    } catch {
+      // Handled gracefully without noisy console logging
     }
   };
 
@@ -530,18 +527,20 @@ const scrubInfectedLocalStorage = (): void => {
   const handleDownloadDocument = async (doc: DocumentFile) => {
     try {
       await apiDownloadFile(doc.id, doc.name);
-    } catch (err) {
-      console.error('Download failed:', err);
+    } catch {
+      // Handled gracefully without noisy console logging
     }
   };
 
-  // Clickable Document Reference in Chat -> Opens In-Browser Preview Modal immediately
-  const handleOpenDocumentFromChat = (filename: string) => {
-    const clean = filename.replace(/^@va\//, '').trim().toLowerCase();
+  // Clickable Document Reference / Expand in Chat -> Opens Full Preview Modal
+  const handleOpenDocumentFromChat = (idOrFilename: string) => {
+    const clean = idOrFilename.replace(/^@va\//, '').trim().toLowerCase();
     const matched = documents.find((doc) => {
+      const dId = doc.id.toLowerCase();
       const dName = doc.name.toLowerCase();
       const oName = (doc.originalName || '').toLowerCase();
       return (
+        dId === clean ||
         dName === clean ||
         oName === clean ||
         dName.includes(clean) ||
@@ -570,46 +569,23 @@ const scrubInfectedLocalStorage = (): void => {
       const assistantMsg: ChatMessage = {
         id: res.id || `asst-${Date.now()}`,
         sender: 'assistant',
-        text: res.content,
+        text: res.content || '',
         timestamp: res.created_at || new Date().toISOString(),
         sources: res.sources,
+        matchedFile: res.matched_file || null,
         interactiveOptions: res.interactive_options,
         strategyUsed: res.strategy_used,
         tokensUsed: res.tokens_used,
       };
       setMessages((prev) => [...prev, assistantMsg]);
-    } catch (err: any) {
-      // Fallback to local search if offline or network error
-      const indexedDocs = documents.filter((d) => d.status === 'indexed');
-      let reply = '';
-      let sources: string[] = [];
-
-      if (indexedDocs.length === 0) {
-        reply =
-          'Your vault has no indexed documents yet. Go to the Upload tab to upload, virus-scan, and index your files into pgvector first.';
-      } else {
-        const q = query.toLowerCase();
-        const matches = indexedDocs.filter(
-          (d) =>
-            d.name.toLowerCase().includes(q) ||
-            (d.description && d.description.toLowerCase().includes(q)) ||
-            (d.category && d.category.toLowerCase().includes(q))
-        );
-        const topDocs = matches.length > 0 ? matches.slice(0, 3) : indexedDocs.slice(0, 3);
-        sources = topDocs.map((d) => d.name);
-        reply =
-          `Searched ${indexedDocs.length} verified document(s) in your vault:\n` +
-          topDocs
-            .map((d) => `• ${d.name} (${d.category || 'Other'}): ${d.description || 'Indexed in pgvector.'}`)
-            .join('\n');
-      }
-
+    } catch {
       const assistantMsg: ChatMessage = {
         id: `asst-${Date.now()}`,
         sender: 'assistant',
-        text: reply,
+        text: 'No result found',
         timestamp: new Date().toISOString(),
-        sources,
+        matchedFile: null,
+        sources: [],
       };
       setMessages((prev) => [...prev, assistantMsg]);
     } finally {

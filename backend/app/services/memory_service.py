@@ -612,11 +612,10 @@ class UserMemoryService:
                 "Father/Mother/Spouse Name & their permanent IDs, Primary Bank/IFSC, PRAN, Health/Policy Number).\n"
                 "- MARK `required_for_memory: false` for transient, one-off, or unimportant answers (train/flight tickets, PNRs, "
                 "journey dates, monthly salary figures/net pay/CTC, bills/invoices/receipts, order IDs, 'Not found' misses, or generic chat).\n"
-                "- OWNERSHIP: Put Account Owner's own facts in Section 1 or 3. Put Father/Mother/Spouse/Family facts strictly in Section 2 "
-                "prefixed with relationship (e.g. `Father - Aadhaar Number` or `Mother - Aadhaar Number`). NEVER put another person's ID in Section 1!\n"
+                "- OWNERSHIP: Tag EACH fact with `person`: `Owner` for Account Owner's own facts (`section`: `1` or `3`), or `Father`/`Mother`/`Spouse`/`Family Member` (`section`: `2`). Even if the question asks about multiple people together (e.g. 'father aadhaar and my pan'), NEVER put Owner's PAN/Aadhaar into Section 2 or another person's ID into Section 1!\n"
                 "Sections: 1=Identity/Government, 2=Family/Dependents, 3=Financial/Accounts, 5=Notes.\n"
                 "Return compact single-line JSON with NO markdown fences:\n"
-                '{"required_for_memory": true/false, "skip_reason": "...", "facts": [{"section": "1|2|3|5", "key": "...", "value": "...", "required": true/false}]}'
+                '{"required_for_memory": true/false, "skip_reason": "...", "facts": [{"person": "Owner|Father|Mother|Spouse|Family Member", "section": "1|2|3|5", "key": "...", "value": "...", "required": true/false}]}'
             )
             try:
                 raw_json, _ = await openrouter_client.call_chat(
@@ -636,7 +635,7 @@ class UserMemoryService:
                     return False
                 if data and (data.get("required_for_memory") or data.get("found")):
                     items = data.get("facts") or (
-                        [{"section": data.get("section"), "key": data.get("key"), "value": data.get("value"), "required": True}]
+                        [{"person": data.get("person"), "section": data.get("section"), "key": data.get("key"), "value": data.get("value"), "required": True}]
                         if data.get("key")
                         else []
                     )
@@ -646,8 +645,12 @@ class UserMemoryService:
                         k = str(item.get("key") or "").strip()
                         v = str(item.get("value") or "").strip()
                         sec_id = str(item.get("section") or "5").strip()
-                        if family_role:
+                        person = str(item.get("person") or "").strip()
+                        if person and person.lower() != "owner":
                             sec_id = "2"
+                            if person.lower() not in k.lower():
+                                k = f"{person} - {k}"
+                        elif not person and family_role and sec_id == "2":
                             if family_role.lower() not in k.lower():
                                 k = f"{family_role} - {k}"
                         sec_name = SECTION_MAP.get(sec_id, SECTION_MAP["5"])

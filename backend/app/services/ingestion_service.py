@@ -1072,7 +1072,15 @@ async def process_uploaded_file(
                     "chunk_index": c["chunk_index"],
                     "page_number": c["page_number"],
                     "content": (c["content"] or "").replace("\x00", ""),
-                    "embedding": _embed_chunk_text((c["content"] or "").replace("\x00", ""), settings.VECTOR_DIMENSION),
+                    "embedding": _embed_chunk_text(
+                        (
+                            f"{fname} {file_record.original_filename} {file_record.category} "
+                            f"{file_record.document_type or ''} {(c['content'] or '').replace(chr(0), '')}"
+                            if c["chunk_index"] == 0
+                            else (c["content"] or "").replace("\x00", "")
+                        ),
+                        settings.VECTOR_DIMENSION,
+                    ),
                     "metadata_json": {
                         "filename": fname,
                         "category": file_record.category,

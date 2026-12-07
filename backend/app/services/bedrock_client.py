@@ -292,6 +292,8 @@ class BedrockClient:
                             resp.text[:250],
                         )
                         token_info["status"] = f"http_{resp.status_code}"
+                        if resp.status_code in (401, 403):
+                            break
                         continue
                 except httpx.TimeoutException:
                     logger.warning("Bedrock model %s timed out after %ss; cascading...", cand_model, timeout_sec)
@@ -322,6 +324,7 @@ class BedrockClient:
         owner_name: Optional[str] = None,
         today_date: Optional[str] = None,
         user_id: Optional[str] = None,
+        chat_history: Optional[List[Dict[str, str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Pure AI-only Router + Question Explainer Gate using Qwen 3 235B A22B Instruct on Amazon Bedrock.
@@ -337,6 +340,15 @@ class BedrockClient:
         compact_mem = (memory_content or "")[:2800]
         owner_label = (owner_name or "Account Owner").strip()
         date_label = (today_date or "").strip()
+        history_block = ""
+        if chat_history:
+            hist_lines = [
+                f"- {m.get('sender', 'user')}: {(m.get('content') or '')[:160]}"
+                for m in chat_history[-4:]
+                if (m.get("content") or "").strip()
+            ]
+            if hist_lines:
+                history_block = "Recent Conversation Context:\n" + "\n".join(hist_lines) + "\n\n"
 
         prompt = (
             "You are the Vault City AI Router & Query Explainer Gate.\n"
@@ -360,6 +372,7 @@ class BedrockClient:
             "- Provide 3-6 clean, typo-free `search_terms` for vector + keyword search.\n\n"
             f"Vault Documents Available:\n{files_text}\n\n"
             f"Personal Memory Profile (user_memory.md):\n\"\"\"\n{compact_mem}\n\"\"\"\n\n"
+            f"{history_block}"
             f"User Message: {query}\n"
             "Return strictly compact single-line JSON with keys in THIS EXACT ORDER (reason BEFORE choice!) and NO markdown fences:\n"
             '{"reason": "<1-sentence check of memory profile & vault docs>", "expanded_query": "...", "target_documents": ["..."], "search_terms": ["..."], "choice": "read_memory_cache|single_shot_rag|deep_investigator|save_memory_directive|casual_chat"}'

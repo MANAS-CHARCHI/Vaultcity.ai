@@ -23,9 +23,7 @@ self.addEventListener('install', (event) => {
       .open(CACHE_NAME)
       .then((cache) => cache.addAll(PRECACHE_URLS))
       .then(() => self.skipWaiting())
-      .catch((err) => {
-        console.warn('[PWA SW] Pre-caching warning:', err);
-      })
+      .catch(() => {})
   );
 });
 

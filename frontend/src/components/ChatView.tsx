@@ -1,45 +1,184 @@
 import React, { useState, useRef, useEffect } from "react";
-import { Sparkles, Copy, Check, FileText } from "lucide-react";
-import { ChatMessage } from "../types";
+import {
+  FileText,
+  Download,
+  Maximize2,
+  Loader2,
+  SearchX,
+  FileSearch,
+} from "lucide-react";
+import { ChatMessage, MatchedChatFile } from "../types";
+import { apiDownloadFile, apiFetch } from "../services/api";
 
 interface ChatViewProps {
   messages: ChatMessage[];
   onSendMessage: (query: string) => void;
   isLoading: boolean;
-  onOpenDocument?: (filename: string) => void;
+  onOpenDocument?: (idOrFilename: string) => void;
 }
 
-/**
- * Interactive Copyable Entity Pill.
- * Enables 1-click copying of specific names, numbers, IDs, dates, or values.
- */
-const CopyablePill: React.FC<{ value: string }> = ({ value }) => {
-  const [copied, setCopied] = useState(false);
+const InlineChatFileViewer: React.FC<{
+  file: MatchedChatFile;
+  onExpand?: (idOrFilename: string) => void;
+}> = ({ file, onExpand }) => {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [textPreview, setTextPreview] = useState<string | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [failed, setFailed] = useState<boolean>(false);
 
-  const handleCopy = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    navigator.clipboard.writeText(value);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+  const mime = (file.mime_type || "").toLowerCase();
+  const isImage = mime.startsWith("image/");
+  const isPdf = mime === "application/pdf";
+  const isText =
+    mime.startsWith("text/") ||
+    mime === "application/json" ||
+    /\.(txt|md|csv|json)$/i.test(file.filename || "");
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    setLoading(true);
+    setFailed(false);
+    setBlobUrl(null);
+    setTextPreview(null);
+
+    const loadContent = async () => {
+      try {
+        const res = await apiFetch(`/files/${file.id}/content`);
+        if (!res.ok) {
+          if (active) setFailed(true);
+          return;
+        }
+        const blob = await res.blob();
+        if (!active) return;
+
+        if (isText) {
+          const contentText = await blob.text();
+          if (active) setTextPreview(contentText);
+        } else {
+          objectUrl = URL.createObjectURL(blob);
+          setBlobUrl(objectUrl);
+        }
+      } catch {
+        if (active) setFailed(true);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    loadContent();
+
+    return () => {
+      active = false;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [file.id, isText]);
+
+  const handleDownload = async () => {
+    try {
+      await apiDownloadFile(file.id, file.filename);
+    } catch {
+      // Handled gracefully
+    }
   };
 
   return (
-    <button
-      type="button"
-      onClick={handleCopy}
-      title="Click to copy this value only"
-      className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 my-0.5 rounded font-mono text-[11px] sm:text-xs font-semibold bg-orange-500/10 hover:bg-orange-500/20 text-stone-900 dark:text-orange-200 border border-orange-500/30 hover:border-orange-500/60 transition-all cursor-pointer shadow-2xs active:scale-95 group select-all"
-    >
-      <span>{value}</span>
-      {copied ? (
-        <span className="flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-sans text-[10px] font-bold">
-          <Check className="w-3 h-3 stroke-[2.5]" />
-          <span>Copied!</span>
-        </span>
+    <div className="space-y-2.5">
+      {/* Compact File Header */}
+      <div className="flex items-center justify-between gap-2 pb-2 border-b border-orange-100/70 dark:border-[#261B13]">
+        <div className="flex items-center gap-2 min-w-0">
+          <FileText className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+          <span className="text-xs font-semibold text-stone-900 dark:text-white truncate">
+            {file.filename}
+          </span>
+          {typeof file.similarity === "number" && (
+            <span className="text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 px-1.5 py-0.5 rounded shrink-0">
+              {file.similarity.toFixed(1)}%
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {onExpand && (
+            <button
+              type="button"
+              onClick={() => onExpand(file.id)}
+              title="Open full preview"
+              className="p-1.5 rounded-md text-stone-500 hover:text-orange-600 dark:text-stone-400 dark:hover:text-orange-300 hover:bg-orange-50 dark:hover:bg-[#251A12] transition-colors cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleDownload}
+            title="Download file"
+            className="p-1.5 rounded-md text-stone-500 hover:text-orange-600 dark:text-stone-400 dark:hover:text-orange-300 hover:bg-orange-50 dark:hover:bg-[#251A12] transition-colors cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Inline Open File Body */}
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 py-10 rounded-xl bg-[#FFFCF9] dark:bg-[#140E0A] border border-orange-200/60 dark:border-[#382A20] text-xs font-mono text-stone-500 dark:text-stone-400">
+          <Loader2 className="w-4 h-4 animate-spin text-orange-500" />
+          <span>Opening {file.filename}...</span>
+        </div>
+      ) : failed ? (
+        <div className="py-6 px-4 rounded-xl bg-[#FFFCF9] dark:bg-[#140E0A] border border-orange-200/60 dark:border-[#382A20] text-center space-y-2">
+          <p className="text-xs font-mono text-stone-600 dark:text-stone-300">
+            Could not preview {file.filename} inline.
+          </p>
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-semibold bg-orange-600 hover:bg-orange-700 text-white transition-colors cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download File</span>
+          </button>
+        </div>
+      ) : isImage && blobUrl ? (
+        <div className="rounded-xl overflow-hidden border border-orange-200/60 dark:border-[#382A20] bg-[#FFFCF9] dark:bg-[#140E0A] p-1 flex items-center justify-center">
+          <img
+            src={blobUrl}
+            alt={file.filename}
+            className="w-full max-h-[420px] object-contain rounded-lg"
+          />
+        </div>
+      ) : isPdf && blobUrl ? (
+        <div className="rounded-xl overflow-hidden border border-orange-200/60 dark:border-[#382A20] bg-[#FFFCF9] dark:bg-[#140E0A]">
+          <iframe
+            src={blobUrl}
+            title={file.filename}
+            className="w-full h-[420px] rounded-lg border-0 bg-white"
+          />
+        </div>
+      ) : isText && textPreview !== null ? (
+        <pre className="p-3 rounded-xl border border-orange-200/60 dark:border-[#382A20] bg-[#FFFCF9] dark:bg-[#140E0A] text-[11px] font-mono text-stone-800 dark:text-stone-200 whitespace-pre-wrap max-h-[360px] overflow-y-auto">
+          {textPreview}
+        </pre>
       ) : (
-        <Copy className="w-3 h-3 text-stone-400 group-hover:text-orange-600 dark:group-hover:text-orange-300 stroke-[2] transition-colors" />
+        <div className="py-6 px-4 rounded-xl bg-[#FFFCF9] dark:bg-[#140E0A] border border-orange-200/60 dark:border-[#382A20] text-center space-y-2">
+          <FileText className="w-6 h-6 mx-auto text-orange-500" />
+          <p className="text-xs font-mono font-semibold text-stone-900 dark:text-stone-100">
+            {file.document_type || file.mime_type}
+          </p>
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-semibold bg-orange-600 hover:bg-orange-700 text-white transition-colors cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download {file.filename}</span>
+          </button>
+        </div>
       )}
-    </button>
+    </div>
   );
 };
 
@@ -50,15 +189,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenDocument,
 }) => {
   const [input, setInput] = useState("");
-  const [copiedFullId, setCopiedFullId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const quickPrompts = [
-    { label: "PAN number", query: "what is my PAN card number?" },
-    { label: "Aadhaar number", query: "give me my aadhaar number" },
-    { label: "Who am I?", query: "who am i" },
-    { label: "Salary / Pay", query: "how much is my salary or pay" },
-    { label: "Father's name", query: "what is my father's name?" },
+    { label: "PAN Card", query: "PAN card" },
+    { label: "Aadhaar Card", query: "Aadhaar card" },
+    { label: "Resume / CV", query: "resume" },
+    { label: "Salary Slip", query: "salary slip" },
   ];
 
   const scrollToBottom = () => {
@@ -76,43 +213,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setInput("");
   };
 
-  const handleCopyFull = (msgId: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedFullId(msgId);
-    setTimeout(() => setCopiedFullId(null), 1800);
-  };
-
-  /**
-   * Parse formatted text to render:
-   * 1. Inline `value` backticks as interactive 1-click CopyablePills
-   * 2. In-text @va/filename references as clickable document preview triggers
-   */
-  const renderFormattedText = (text: string) => {
-    const parts = text.split(/(`[^`]+`|@va\/[^\s,;:()]+)/g);
-    return parts.map((part, idx) => {
-      if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-        const cleanVal = part.slice(1, -1);
-        return <CopyablePill key={idx} value={cleanVal} />;
-      }
-      if (part.startsWith("@va/")) {
-        const docName = part.slice(4);
-        return (
-          <button
-            key={idx}
-            type="button"
-            onClick={() => onOpenDocument?.(docName)}
-            title={`Click to view ${docName} in vault`}
-            className="inline-flex items-center gap-0.5 px-1.5 py-0.2 mx-0.5 rounded text-[10px] font-mono font-medium bg-orange-500/10 hover:bg-orange-500/20 text-orange-700 dark:text-orange-400 border border-orange-500/25 transition-all cursor-pointer underline decoration-orange-400/50 hover:decoration-orange-500"
-          >
-            <FileText className="w-2.5 h-2.5 opacity-80" />
-            <span>{part}</span>
-          </button>
-        );
-      }
-      return <span key={idx}>{part}</span>;
-    });
-  };
-
   return (
     <div className="w-full max-w-2xl mx-auto flex flex-col h-full md:h-[calc(100vh-160px)] md:max-h-[620px] md:min-h-[460px] bg-[#FFFCF9] md:bg-white dark:bg-[#140E0A] md:dark:bg-[#1C1510] border-0 md:border border-orange-200/80 dark:border-[#2D2118] rounded-none md:rounded-2xl shadow-none md:shadow-val overflow-hidden transition-all relative">
       {/* Clean Desktop Top Bar */}
@@ -122,7 +222,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             vc
           </div>
           <span className="text-xs font-bold text-stone-900 dark:text-white font-sans">
-            vault assistant
+            vault file search
           </span>
         </div>
       </div>
@@ -133,13 +233,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {messages.length === 0 && (
           <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8 pb-24 md:pb-8">
             <div className="w-11 h-11 rounded-2xl bg-orange-500/10 border border-orange-500/20 flex items-center justify-center text-orange-600 dark:text-orange-400 mb-3 shadow-xs">
-              <Sparkles className="w-5 h-5 stroke-[1.75]" />
+              <FileSearch className="w-5 h-5 stroke-[1.75]" />
             </div>
             <h3 className="text-sm font-bold text-stone-900 dark:text-white mb-1 font-sans">
-              Ask Your Personal Vault
+              Search Your Vault Files
             </h3>
             <p className="text-xs text-stone-500 dark:text-stone-400 max-w-sm mb-5 leading-relaxed">
-              Ask any question about your documents. Answers show the exact required information with 1-click copy:
+              Uses pgvector similarity (&gt;80%) to open the single best matching file directly in chat:
             </p>
 
             <div className="flex flex-wrap justify-center gap-2 max-w-md">
@@ -170,115 +270,39 @@ export const ChatView: React.FC<ChatViewProps> = ({
             );
           }
 
-          // Assistant Response Card
-          const cleanText = msg.text.trim();
+          const matchedFile: MatchedChatFile | null =
+            msg.matchedFile ||
+            (Array.isArray(msg.sources) &&
+            msg.sources[0] &&
+            typeof msg.sources[0] === "object" &&
+            msg.sources[0].id
+              ? (msg.sources[0] as MatchedChatFile)
+              : null);
+
+          const cleanText = (msg.text || "").trim();
           const isNotFound =
-            cleanText.toLowerCase() === "no data found" ||
-            cleanText.includes("No data found") ||
-            cleanText.includes("Not found in verified document embeddings");
-          const isFullCopied = copiedFullId === msg.id;
+            !matchedFile &&
+            (!cleanText ||
+              cleanText.toLowerCase() === "no result found" ||
+              cleanText.toLowerCase() === "no data found" ||
+              cleanText.includes("Not found in verified document embeddings"));
 
           return (
             <div key={msg.id} className="flex justify-start w-full">
-              <div className="w-full sm:max-w-[88%] rounded-2xl p-3.5 sm:p-4 bg-white dark:bg-[#1C1510] border border-orange-200/80 dark:border-[#2D2118] shadow-xs rounded-tl-xs">
-                {/* Header: Answer + Strategy badge + Copy action */}
-                <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-orange-100/70 dark:border-[#261B13]">
-                  <div className="flex items-center gap-1.5 text-stone-700 dark:text-stone-300">
-                    <Sparkles className="w-3.5 h-3.5 text-orange-500" />
-                    <span className="text-xs font-semibold font-sans">
-                      Answer
-                    </span>
-                    {msg.strategyUsed === 'fast_profile_cache' && (
-                      <span className="text-[9px] font-mono font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 px-1.5 py-0.2 rounded">
-                        ⚡ profile cache
-                      </span>
-                    )}
-                    {msg.strategyUsed === 'multi_hop_investigator' && (
-                      <span className="text-[9px] font-mono font-bold bg-purple-500/10 text-purple-700 dark:text-purple-400 border border-purple-500/20 px-1.5 py-0.2 rounded">
-                        🧠 multi-hop verified
-                      </span>
-                    )}
-                    {msg.strategyUsed === 'interactive_clarification' && (
-                      <span className="text-[9px] font-mono font-bold bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20 px-1.5 py-0.2 rounded">
-                        🤝 interactive choice
-                      </span>
-                    )}
-                  </div>
-
-                  {!isNotFound && (
-                    <button
-                      type="button"
-                      onClick={() => handleCopyFull(msg.id, msg.text)}
-                      title="Copy full answer text"
-                      className="inline-flex items-center gap-1 text-[11px] font-mono text-stone-500 hover:text-orange-600 dark:text-stone-400 dark:hover:text-orange-300 transition-colors cursor-pointer px-1.5 py-0.5 rounded hover:bg-orange-50 dark:hover:bg-[#251A12]"
-                    >
-                      {isFullCopied ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                          <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                            Copied!
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Copy</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
-
-                {/* Content: Shown ONCE */}
-                {isNotFound ? (
-                  <div className="text-xs text-stone-500 dark:text-stone-400 py-1 font-medium font-mono">
-                    No data found
+              <div className="w-full sm:max-w-[92%] rounded-2xl p-3.5 sm:p-4 bg-white dark:bg-[#1C1510] border border-orange-200/80 dark:border-[#2D2118] shadow-xs rounded-tl-xs">
+                {matchedFile ? (
+                  <InlineChatFileViewer
+                    file={matchedFile}
+                    onExpand={onOpenDocument}
+                  />
+                ) : isNotFound ? (
+                  <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400 py-0.5 font-medium font-mono">
+                    <SearchX className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                    <span>No result found</span>
                   </div>
                 ) : (
                   <div className="text-xs sm:text-[13px] text-stone-900 dark:text-stone-100 leading-relaxed whitespace-pre-wrap">
-                    {renderFormattedText(msg.text)}
-                  </div>
-                )}
-
-                {/* Interactive Clarification Option Buttons (1-click choice) */}
-                {msg.interactiveOptions && msg.interactiveOptions.length > 0 && (
-                  <div className="mt-3 pt-2.5 border-t border-orange-100/70 dark:border-[#261B13] space-y-1.5">
-                    <p className="text-[10px] font-mono text-stone-500 dark:text-stone-400 font-semibold">
-                      Select an option:
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      {msg.interactiveOptions.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => onSendMessage(opt.prompt_payload || opt.label)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-semibold bg-orange-500/10 hover:bg-orange-600 hover:text-white text-orange-700 dark:text-orange-400 dark:hover:bg-orange-500 dark:hover:text-stone-950 border border-orange-500/25 transition-all cursor-pointer shadow-2xs active:scale-95"
-                        >
-                          <span>{opt.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Connected Source Documents (Top 1-2 only) */}
-                {!isNotFound && msg.sources && msg.sources.length > 0 && (
-                  <div className="mt-2.5 pt-2 border-t border-orange-100/70 dark:border-[#261B13] flex items-center flex-wrap gap-1.5">
-                    <span className="text-[10px] font-mono text-stone-400">Source:</span>
-                    {msg.sources.slice(0, 2).map((src, idx) => (
-                      <button
-                        type="button"
-                        key={idx}
-                        onClick={() => onOpenDocument?.(src)}
-                        title={`Click to view ${src} in vault`}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-medium bg-orange-500/10 hover:bg-orange-500/20 active:scale-95 text-orange-700 dark:text-orange-300 border border-orange-500/20 transition-all cursor-pointer group shadow-2xs"
-                      >
-                        <FileText className="w-2.5 h-2.5 opacity-80" />
-                        <span className="underline decoration-orange-400/50 underline-offset-2">
-                          @va/{src}
-                        </span>
-                      </button>
-                    ))}
+                    {cleanText}
                   </div>
                 )}
               </div>
@@ -304,7 +328,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               />
             </span>
             <span className="text-[11px] font-medium text-stone-500 dark:text-stone-400">
-              searching vault...
+              finding matching file...
             </span>
           </div>
         )}
@@ -315,7 +339,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Writing Slit: Fixed at Bottom on Top of Mobile Navigation Bar in Mobile View */}
       <div className="fixed md:static bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:bottom-auto left-0 right-0 z-30 md:z-auto bg-[#FFFCF9]/95 md:bg-white dark:bg-[#140E0A]/95 md:dark:bg-[#1C1510] backdrop-blur-md border-t border-orange-200/80 dark:border-[#2D2118] p-2.5 shadow-sm">
-        {/* Input Field Slit with "Ask" button */}
         <form
           onSubmit={handleSubmit}
           className="relative flex items-center max-w-2xl mx-auto w-full px-2 md:px-0"
@@ -324,7 +347,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask about your documents..."
+            placeholder="Search your vault files..."
             className="w-full bg-white dark:bg-[#1C1510] border border-orange-200/90 dark:border-[#382A20] rounded-xl pl-3.5 pr-20 py-2.5 md:py-2 text-[14px] md:text-xs text-stone-900 dark:text-white placeholder-stone-400 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500/20 shadow-xs transition-all font-sans"
           />
           <button
@@ -332,7 +355,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             disabled={!input.trim() || isLoading}
             className="absolute right-3.5 md:right-1.5 top-1/2 -translate-y-1/2 px-3 py-1.5 md:py-1 bg-orange-600 hover:bg-orange-700 text-white dark:bg-orange-500 dark:hover:bg-orange-400 dark:text-stone-950 disabled:opacity-30 rounded-lg text-xs font-mono font-semibold transition-all hover:opacity-90 cursor-pointer flex items-center space-x-1 shrink-0 shadow-xs"
           >
-            <span>{isLoading ? "Searching..." : "Ask"}</span>
+            <span>{isLoading ? "Searching..." : "Find"}</span>
           </button>
         </form>
       </div>
