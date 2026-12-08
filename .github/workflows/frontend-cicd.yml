@@ -45,7 +45,7 @@ jobs:
 
       - name: Build production Vite bundle
         env:
-          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://api.vaultcity.manascharchi.space' }}
+          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://api.vaultcity.manascharchi.com' }}
           VITE_CLOUDFLARE_TURNSTILE_SITE_KEY: ${{ vars.VITE_CLOUDFLARE_TURNSTILE_SITE_KEY || '0x4AAAAAAGDGaHDA7lQB_a7O' }}
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID || '105470440264-7ep9hin2tddk14jba8agmbddbcl6j12r.apps.googleusercontent.com' }}
         run: npm run build
