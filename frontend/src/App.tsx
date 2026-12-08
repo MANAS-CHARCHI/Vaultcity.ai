@@ -25,21 +25,50 @@ import {
   apiDismissSecurityAlert,
   apiSendChatMessage,
 } from './services/api';
-import { X, FileText, Download, ChevronLeft, ChevronRight, Layers, Share2, ShieldAlert } from 'lucide-react';
+import { X, FileText, Download, ChevronLeft, ChevronRight, Layers, Share2, ShieldAlert, CheckCircle2 } from 'lucide-react';
 
 export function App() {
-  // Requirement: AI Assistant chatbot is the default active view on start
+  const initialTab = ((): TabType => {
+    try {
+      const param = new URLSearchParams(window.location.search).get('tab');
+      if (param === 'vault' || param === 'upload' || param === 'chat' || param === 'activity' || param === 'settings') {
+        return param;
+      }
+    } catch {
+      // Ignore query parsing issues
+    }
+    return 'chat';
+  })();
+
+  // Requirement: AI Assistant chatbot is the default active view on start (unless opened via PWA shortcut ?tab=...)
   // currentTab controls immediate navbar indicator feedback
-  const [currentTab, setCurrentTab] = useState<TabType>('chat');
+  const [currentTab, setCurrentTab] = useState<TabType>(initialTab);
   // displayedTab is the view currently rendered in the DOM (swaps after shutdown)
-  const [displayedTab, setDisplayedTab] = useState<TabType>('chat');
+  const [displayedTab, setDisplayedTab] = useState<TabType>(initialTab);
   // Smooth Section Transition: 'idle' | 'shutting-down' | 'running-in'
   const [transitionStage, setTransitionStage] = useState<'idle' | 'shutting-down' | 'running-in'>('idle');
-  const targetTabRef = useRef<TabType>('chat');
+  const targetTabRef = useRef<TabType>(initialTab);
 
   const [previewDoc, setPreviewDoc] = useState<DocumentFile | null>(null);
   const [sharingDoc, setSharingDoc] = useState<DocumentFile | null>(null);
   const [activePageIdx, setActivePageIdx] = useState<number>(0);
+  const [showUpdatedBanner, setShowUpdatedBanner] = useState<boolean>(() => {
+    try {
+      const updated = sessionStorage.getItem('vault_pwa_updated') === '1';
+      if (updated) {
+        sessionStorage.removeItem('vault_pwa_updated');
+      }
+      return updated;
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (!showUpdatedBanner) return;
+    const timer = setTimeout(() => setShowUpdatedBanner(false), 5000);
+    return () => clearTimeout(timer);
+  }, [showUpdatedBanner]);
 
   // Day / Night Theme State (defaults to clean Day Mode)
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -57,6 +86,10 @@ export function App() {
       root.classList.remove('dark');
       localStorage.setItem('vault_theme', 'light');
     }
+    const themeColor = isDark ? '#140E0A' : '#FFFCF9';
+    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+      meta.setAttribute('content', themeColor);
+    });
   }, [isDark]);
 
   const toggleTheme = () => setIsDark((prev) => !prev);
@@ -593,10 +626,33 @@ const scrubInfectedLocalStorage = (): void => {
     }
   };
 
+  const updatedBanner = showUpdatedBanner ? (
+    <div
+      role="status"
+      className="fixed top-[calc(4rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] max-w-sm rounded-xl border border-emerald-500/35 bg-white/95 dark:bg-[#1C1510]/95 backdrop-blur-md shadow-lg px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+        <span className="text-xs font-mono font-semibold text-stone-900 dark:text-stone-100 truncate">
+          New version installed
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={() => setShowUpdatedBanner(false)}
+        aria-label="Dismiss update notice"
+        className="p-1 rounded-md text-stone-400 hover:text-stone-900 dark:hover:text-white transition-colors cursor-pointer shrink-0"
+      >
+        <X className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  ) : null;
+
   // If not logged in, render the Auth View (Login, Sign In, Password Reset)
   if (!currentUser) {
     return (
       <>
+        {updatedBanner}
         <AuthView
           onLoginSuccess={handleLoginSuccess}
           isDark={isDark}
@@ -608,7 +664,7 @@ const scrubInfectedLocalStorage = (): void => {
   }
 
   return (
-    <div className="min-h-screen pt-14 pb-14 md:pb-0 bg-[#FFFCF9] dark:bg-[#140E0A] bg-grid-pattern text-stone-900 dark:text-[#FAF5F0] flex flex-col font-sans transition-colors duration-200">
+    <div className="min-h-[100dvh] pt-[calc(3.5rem+env(safe-area-inset-top,0px))] pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:pb-0 bg-[#FFFCF9] dark:bg-[#140E0A] bg-grid-pattern text-stone-900 dark:text-[#FAF5F0] flex flex-col font-sans transition-colors duration-200">
       {/* Top Navbar & Mobile Bottom Tab Switcher */}
       <Navigation
         currentTab={currentTab}
@@ -624,7 +680,7 @@ const scrubInfectedLocalStorage = (): void => {
       <main
         className={`flex-1 w-full max-w-5xl mx-auto transition-all ${
           displayedTab === 'chat'
-            ? 'p-0 md:px-4 md:py-5 md:py-6 md:pb-8 h-[calc(100vh-7rem)] h-[calc(100dvh-7rem)] md:h-auto overflow-hidden md:overflow-visible flex flex-col'
+            ? 'p-0 md:px-4 md:py-6 md:pb-8 h-[calc(100dvh-7rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] md:h-auto overflow-hidden md:overflow-visible flex flex-col'
             : 'px-3 sm:px-4 py-4 sm:py-6 pb-20 md:pb-8 min-h-0'
         }`}
       >
@@ -977,8 +1033,14 @@ const scrubInfectedLocalStorage = (): void => {
         activePageIdx={activePageIdx}
       />
 
-      {/* Small floating button to download PWA (Browser Screen Only) */}
-      <PwaInstallButton variant="floating" />
+      {/* New PWA Version Installed Banner */}
+      {updatedBanner}
+
+      {/* Small floating button to download PWA (hidden over mobile chat input bar) */}
+      <PwaInstallButton
+        variant="floating"
+        className={displayedTab === 'chat' ? 'hidden md:flex' : ''}
+      />
     </div>
   );
 }

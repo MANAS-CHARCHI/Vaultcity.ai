@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Vault City",
   "short_name": "Vault City",
-  "description": "Encrypted Personal Document Cloud & Semantic AI Assistant",
+  "description": "Encrypted Personal Document Vault & Instant File Search",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

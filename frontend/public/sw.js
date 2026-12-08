@@ -1,5 +1,5 @@
 // Vault City PWA Service Worker
-const CACHE_NAME = 'vaultcity-pwa-v1';
+const CACHE_NAME = 'vaultcity-pwa-v2';
 
 // Static application shell assets
 const PRECACHE_URLS = [
@@ -16,14 +16,20 @@ const PRECACHE_URLS = [
   '/site.webmanifest',
 ];
 
-// Installation: pre-cache static shell assets
+// Installation: resiliently pre-cache static shell assets and always activate immediately
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
-      .then(() => self.skipWaiting())
+      .then((cache) =>
+        Promise.allSettled(
+          PRECACHE_URLS.map((url) =>
+            cache.add(new Request(url, { cache: 'reload' }))
+          )
+        )
+      )
       .catch(() => {})
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -55,8 +61,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Ignore non-http schemes (e.g. chrome-extension://)
-  if (!url.protocol.startsWith('http')) {
+  // 2. Ignore non-http schemes and cross-origin requests (API subdomain, Google, Turnstile)
+  if (!url.protocol.startsWith('http') || url.origin !== self.location.origin) {
     return;
   }
 

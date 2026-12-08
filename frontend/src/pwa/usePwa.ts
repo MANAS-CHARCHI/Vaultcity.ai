@@ -75,9 +75,9 @@ export function usePwa() {
     try {
       await deferredPrompt.prompt();
       const choice = await deferredPrompt.userChoice;
+      globalDeferredPrompt = null;
+      promptListeners.forEach((fn) => fn(null));
       if (choice.outcome === 'accepted') {
-        globalDeferredPrompt = null;
-        setDeferredPrompt(null);
         setIsInstalled(true);
         return true;
       }

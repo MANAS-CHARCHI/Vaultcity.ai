@@ -189,7 +189,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenDocument,
 }) => {
   const [input, setInput] = useState("");
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
 
   const quickPrompts = [
     { label: "PAN Card", query: "PAN card" },
@@ -198,12 +198,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     { label: "Salary Slip", query: "salary slip" },
   ];
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
-
   useEffect(() => {
-    scrollToBottom();
+    if (messages.length <= 1 && !isLoading) {
+      if (messagesContainerRef.current) {
+        messagesContainerRef.current.scrollTop = 0;
+      }
+      return;
+    }
+    const el = messagesContainerRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
   }, [messages, isLoading]);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -214,7 +219,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   return (
-    <div className="w-full max-w-2xl mx-auto flex flex-col h-full md:h-[calc(100vh-160px)] md:max-h-[620px] md:min-h-[460px] bg-[#FFFCF9] md:bg-white dark:bg-[#140E0A] md:dark:bg-[#1C1510] border-0 md:border border-orange-200/80 dark:border-[#2D2118] rounded-none md:rounded-2xl shadow-none md:shadow-val overflow-hidden transition-all relative">
+    <div className="w-full max-w-2xl mx-auto flex flex-col flex-1 min-h-[calc(100dvh-7rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] md:min-h-[460px] md:h-[calc(100vh-160px)] md:max-h-[620px] bg-[#FFFCF9] md:bg-white dark:bg-[#140E0A] md:dark:bg-[#1C1510] border-0 md:border border-orange-200/80 dark:border-[#2D2118] rounded-none md:rounded-2xl shadow-none md:shadow-val overflow-hidden transition-all relative">
       {/* Clean Desktop Top Bar */}
       <div className="hidden md:flex shrink-0 px-4 py-2.5 border-b border-orange-200/60 dark:border-[#2D2118] items-center justify-between bg-orange-50/60 dark:bg-[#221913]">
         <div className="flex items-center space-x-2">
@@ -228,7 +233,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
 
       {/* Message Stream */}
-      <div className="flex-1 overflow-y-auto px-3.5 py-4 space-y-3.5 pb-4">
+      <div
+        ref={messagesContainerRef}
+        className="flex-1 min-h-0 overflow-y-auto px-3.5 py-4 pb-20 md:pb-4 space-y-3.5"
+      >
         {/* Welcome Screen when no messages */}
         {messages.length === 0 && (
           <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8 pb-24 md:pb-8">
@@ -332,16 +340,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </span>
           </div>
         )}
-        {/* Mobile bottom clearance spacer so messages scroll cleanly above fixed input bar */}
-        <div className="h-16 md:hidden shrink-0" />
-        <div ref={messagesEndRef} />
       </div>
 
-      {/* Writing Slit: Fixed at Bottom on Top of Mobile Navigation Bar in Mobile View */}
-      <div className="fixed md:static bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:bottom-auto left-0 right-0 z-30 md:z-auto bg-[#FFFCF9]/95 md:bg-white dark:bg-[#140E0A]/95 md:dark:bg-[#1C1510] backdrop-blur-md border-t border-orange-200/80 dark:border-[#2D2118] p-2.5 shadow-sm">
+      {/* Input Bar: Fixed at bottom right above mobile bottom nav on mobile; static on desktop */}
+      <div className="fixed md:static bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:bottom-auto left-0 right-0 z-30 md:z-auto shrink-0 bg-[#FFFCF9]/95 md:bg-white dark:bg-[#140E0A]/95 md:dark:bg-[#1C1510] backdrop-blur-md border-t border-orange-200/80 dark:border-[#2D2118] p-2.5 shadow-sm">
         <form
           onSubmit={handleSubmit}
-          className="relative flex items-center max-w-2xl mx-auto w-full px-2 md:px-0"
+          className="relative flex items-center max-w-2xl mx-auto w-full px-1 md:px-0"
         >
           <input
             type="text"
@@ -353,7 +358,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <button
             type="submit"
             disabled={!input.trim() || isLoading}
-            className="absolute right-3.5 md:right-1.5 top-1/2 -translate-y-1/2 px-3 py-1.5 md:py-1 bg-orange-600 hover:bg-orange-700 text-white dark:bg-orange-500 dark:hover:bg-orange-400 dark:text-stone-950 disabled:opacity-30 rounded-lg text-xs font-mono font-semibold transition-all hover:opacity-90 cursor-pointer flex items-center space-x-1 shrink-0 shadow-xs"
+            className="absolute right-2.5 md:right-1.5 top-1/2 -translate-y-1/2 px-3 py-1.5 md:py-1 bg-orange-600 hover:bg-orange-700 text-white dark:bg-orange-500 dark:hover:bg-orange-400 dark:text-stone-950 disabled:opacity-30 rounded-lg text-xs font-mono font-semibold transition-all hover:opacity-90 cursor-pointer flex items-center space-x-1 shrink-0 shadow-xs"
           >
             <span>{isLoading ? "Searching..." : "Find"}</span>
           </button>

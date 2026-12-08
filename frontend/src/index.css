@@ -20,11 +20,15 @@
   html, body {
     overflow-x: hidden;
     max-width: 100vw;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
   }
 
   body {
     background-color: var(--val-bg);
     color: var(--val-fg);
+    min-height: 100dvh;
     font-family: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
     transition: background-color 0.2s ease, color 0.2s ease;
   }
