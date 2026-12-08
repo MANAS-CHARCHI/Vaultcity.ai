@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Search, FileCode2, Download, Trash2, Eye, LayoutGrid, List, Edit2, Check, X, Share2, Loader2, ShieldAlert, ShieldCheck, UploadCloud } from 'lucide-react';
 import { DocumentFile } from '../types';
 
@@ -10,6 +10,7 @@ interface VaultViewProps {
   onShareDocument?: (doc: DocumentFile) => void;
   onDownloadDocument?: (doc: DocumentFile) => void;
   onUploadClick?: () => void;
+  initialSearch?: string;
 }
 
 export const VaultView: React.FC<VaultViewProps> = ({
@@ -20,8 +21,15 @@ export const VaultView: React.FC<VaultViewProps> = ({
   onShareDocument,
   onDownloadDocument,
   onUploadClick,
+  initialSearch = '',
 }) => {
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState(initialSearch);
+
+  useEffect(() => {
+    if (initialSearch !== undefined) {
+      setSearchTerm(initialSearch);
+    }
+  }, [initialSearch]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 

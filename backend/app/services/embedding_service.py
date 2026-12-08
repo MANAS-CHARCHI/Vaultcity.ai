@@ -14,7 +14,7 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -195,11 +195,12 @@ class LocalEmbeddingService:
         self,
         db: AsyncSession,
         user_id: Optional[uuid.UUID] = None,
-        batch_limit: int = 250,
+        batch_limit: int = 200,
     ) -> int:
         """
         Upgrade existing PostgreSQL pgvector chunks created with legacy hash vectors
         to real dense BAAI/bge-small-en-v1.5 embeddings (with filename/type context).
+        Filters outdated chunks directly in SQL WHERE so later rows are never starved.
         """
         if not self.is_dense_model_active:
             return 0
@@ -207,7 +208,13 @@ class LocalEmbeddingService:
         stmt = (
             select(DocumentChunk, FileDocument)
             .join(FileDocument, FileDocument.id == DocumentChunk.file_id)
-            .where(FileDocument.scan_status == "indexed")
+            .where(
+                FileDocument.scan_status == "indexed",
+                or_(
+                    DocumentChunk.metadata_json.is_(None),
+                    func.coalesce(DocumentChunk.metadata_json["embed_model"].astext, "") != EMBEDDING_MODEL_NAME,
+                ),
+            )
             .limit(batch_limit)
         )
         if user_id is not None:
@@ -252,6 +259,24 @@ class LocalEmbeddingService:
             EMBEDDING_MODEL_NAME,
         )
         return len(pending)
+
+    async def reembed_all_outdated_chunks(
+        self,
+        db: AsyncSession,
+        user_id: Optional[uuid.UUID] = None,
+        batch_size: int = 200,
+        max_batches: int = 10,
+    ) -> int:
+        """Loop batches cleanly at startup until outdated pgvector chunks are upgraded."""
+        total = 0
+        for _ in range(max_batches):
+            count = await self.reembed_outdated_chunks(
+                db, user_id=user_id, batch_limit=batch_size
+            )
+            total += count
+            if count < batch_size:
+                break
+        return total
 
 
 embedding_service = LocalEmbeddingService()

@@ -15,6 +15,7 @@ interface ChatViewProps {
   onSendMessage: (query: string) => void;
   isLoading: boolean;
   onOpenDocument?: (idOrFilename: string) => void;
+  onSearchInVault?: (query: string) => void;
 }
 
 const InlineChatFileViewer: React.FC<{
@@ -187,6 +188,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendMessage,
   isLoading,
   onOpenDocument,
+  onSearchInVault,
 }) => {
   const [input, setInput] = useState("");
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -265,7 +267,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
 
         {/* Messages */}
-        {messages.map((msg) => {
+        {messages.map((msg, msgIdx) => {
           if (msg.sender === "user") {
             return (
               <div key={msg.id} className="flex justify-end">
@@ -288,12 +290,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
               : null);
 
           const cleanText = (msg.text || "").trim();
+          const lowText = cleanText.toLowerCase();
           const isNotFound =
             !matchedFile &&
             (!cleanText ||
-              cleanText.toLowerCase() === "no result found" ||
-              cleanText.toLowerCase() === "no data found" ||
+              lowText.startsWith("no result found") ||
+              lowText === "no data found" ||
               cleanText.includes("Not found in verified document embeddings"));
+
+          const prevUserMsg = [...messages.slice(0, msgIdx)]
+            .reverse()
+            .find((m) => m.sender === "user");
 
           return (
             <div key={msg.id} className="flex justify-start w-full">
@@ -304,9 +311,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     onExpand={onOpenDocument}
                   />
                 ) : isNotFound ? (
-                  <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400 py-0.5 font-medium font-mono">
-                    <SearchX className="w-3.5 h-3.5 text-stone-400 shrink-0" />
-                    <span>No result found</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 py-0.5">
+                    <div className="flex items-center gap-2 text-xs text-stone-600 dark:text-stone-300 font-medium font-mono">
+                      <SearchX className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                      <span>No result found. Search in Vault manually.</span>
+                    </div>
+                    {onSearchInVault && (
+                      <button
+                        type="button"
+                        onClick={() => onSearchInVault(prevUserMsg?.text || "")}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold bg-orange-500/10 hover:bg-orange-600 hover:text-white text-orange-700 dark:text-orange-400 dark:hover:bg-orange-500 dark:hover:text-stone-950 border border-orange-500/25 transition-colors cursor-pointer shrink-0"
+                      >
+                        <FileSearch className="w-3 h-3" />
+                        <span>Search in Vault</span>
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="text-xs sm:text-[13px] text-stone-900 dark:text-stone-100 leading-relaxed whitespace-pre-wrap">

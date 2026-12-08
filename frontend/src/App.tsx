@@ -52,6 +52,7 @@ export function App() {
   const [previewDoc, setPreviewDoc] = useState<DocumentFile | null>(null);
   const [sharingDoc, setSharingDoc] = useState<DocumentFile | null>(null);
   const [activePageIdx, setActivePageIdx] = useState<number>(0);
+  const [vaultSearchQuery, setVaultSearchQuery] = useState<string>('');
   const [showUpdatedBanner, setShowUpdatedBanner] = useState<boolean>(() => {
     try {
       const updated = sessionStorage.getItem('vault_pwa_updated') === '1';
@@ -615,7 +616,7 @@ const scrubInfectedLocalStorage = (): void => {
       const assistantMsg: ChatMessage = {
         id: `asst-${Date.now()}`,
         sender: 'assistant',
-        text: 'No result found',
+        text: 'No result found. Please search in the Vault tab manually.',
         timestamp: new Date().toISOString(),
         matchedFile: null,
         sources: [],
@@ -753,6 +754,7 @@ const scrubInfectedLocalStorage = (): void => {
               onShareDocument={(doc) => setSharingDoc(doc)}
               onDownloadDocument={handleDownloadDocument}
               onUploadClick={() => handleTabChange('upload')}
+              initialSearch={vaultSearchQuery}
             />
           )}
 
@@ -766,6 +768,10 @@ const scrubInfectedLocalStorage = (): void => {
               onSendMessage={handleSendMessage}
               isLoading={isLoading}
               onOpenDocument={handleOpenDocumentFromChat}
+              onSearchInVault={(q) => {
+                setVaultSearchQuery(q);
+                handleTabChange('vault');
+              }}
             />
           )}
 

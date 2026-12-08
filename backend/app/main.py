@@ -28,7 +28,7 @@ async def lifespan(app: FastAPI):
 
     try:
         async with AsyncSessionLocal() as db:
-            upgraded = await embedding_service.reembed_outdated_chunks(db, batch_limit=250)
+            upgraded = await embedding_service.reembed_all_outdated_chunks(db)
             if upgraded:
                 logger.info("Re-embedded %d vault chunk(s) with local semantic model.", upgraded)
     except Exception as e:
