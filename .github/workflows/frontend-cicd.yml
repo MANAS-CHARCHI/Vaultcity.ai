@@ -89,10 +89,10 @@ jobs:
             exit 1
           fi
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Deploy static bundle to existing Cloudflare Worker
         working-directory: frontend

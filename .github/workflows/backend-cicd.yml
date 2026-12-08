@@ -5,9 +5,19 @@ on:
     branches:
       - main
       - development
+    paths:
+      - "backend/**"
+      - "docker-compose.prod.yml"
+      - "deploy-aws-ec2.sh"
+      - ".github/workflows/backend-cicd.yml"
   pull_request:
     branches:
       - main
+    paths:
+      - "backend/**"
+      - "docker-compose.prod.yml"
+      - "deploy-aws-ec2.sh"
+      - ".github/workflows/backend-cicd.yml"
   workflow_dispatch:
 
 concurrency:
