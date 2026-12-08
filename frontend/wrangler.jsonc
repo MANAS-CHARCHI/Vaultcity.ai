@@ -7,7 +7,7 @@
   },
   "routes": [
     {
-      "pattern": "vaultcity.manascharchi.space",
+      "pattern": "vault.manascharchi.com",
       "custom_domain": true
     }
   ]

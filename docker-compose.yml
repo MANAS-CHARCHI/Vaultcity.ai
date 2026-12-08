@@ -70,7 +70,7 @@ services:
       CLAMAV_HOST: ${CLAMAV_HOST:-129.225.125.217}
       CLAMAV_PORT: ${CLAMAV_PORT:-3310}
       FILE_LOG_DIR: /app/logs
-      FRONTEND_URL: ${FRONTEND_URL:-https://vaultcity.manascharchi.space}
+      FRONTEND_URL: ${FRONTEND_URL:-https://vault.manascharchi.com}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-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}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-4-5-20251001}
       ANTHROPIC_SONNET_MODEL: ${ANTHROPIC_SONNET_MODEL:-claude-sonnet-4-5-20250929}

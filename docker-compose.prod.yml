@@ -71,8 +71,8 @@ services:
       # Core & Security
       ENVIRONMENT: ${ENVIRONMENT:-production}
       SECRET_KEY: ${SECRET_KEY:-change-this-to-a-super-secure-random-secret-key-in-prod}
-      FRONTEND_URL: ${FRONTEND_URL:-https://vaultcity.manascharchi.space}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-["https://vaultcity.manascharchi.space"]}
+      FRONTEND_URL: ${FRONTEND_URL:-https://vault.manascharchi.com}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-["https://vault.manascharchi.com"]}
       COOKIE_SECURE: ${COOKIE_SECURE:-True}
       COOKIE_SAMESITE: ${COOKIE_SAMESITE:-none}
 
