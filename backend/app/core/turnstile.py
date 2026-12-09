@@ -6,7 +6,7 @@ import httpx
 from app.core.config import settings
 
 logger = logging.getLogger("vaultcity.turnstile")
-
+# updated latest
 
 def get_client_ip(request: Request) -> Optional[str]:
     """Extract client IP taking reverse proxy headers into account."""
